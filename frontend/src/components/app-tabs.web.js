@@ -6,12 +6,10 @@ import { ThemedText } from "./themed-text"
 import { ThemedView } from "./themed-view"
 
 import { Colors } from "@/constants/theme"
-import { useFeed } from "@/hooks/use-feed"
 import { useI18n } from "@/hooks/use-i18n"
 
 export default function AppTabs() {
   const { t } = useI18n()
-  const { unreadNewsCount } = useFeed()
 
   return (
     <Tabs>
@@ -23,13 +21,12 @@ export default function AppTabs() {
               {t("home")}
             </TabButton>
           </TabTrigger>
-          <TabTrigger name="news" href="/news" asChild>
+          <TabTrigger name="exams" href="/exams" asChild>
             <TabButton
-              icon="newspaper-outline"
-              selectedIcon="newspaper"
-              badgeCount={unreadNewsCount}
+              icon="school-outline"
+              selectedIcon="school"
             >
-              {t("news")}
+              {t("exams")}
             </TabButton>
           </TabTrigger>
           <TabTrigger name="settings" href="/settings" asChild>
@@ -51,7 +48,6 @@ export function TabButton({
   icon,
   selectedIcon,
   isFocused,
-  badgeCount = 0,
   ...props
 }) {
   const colors = Colors.dark
@@ -72,16 +68,6 @@ export function TabButton({
         <ThemedText type="small" themeColor="text">
           {children}
         </ThemedText>
-        {badgeCount > 0 ? (
-          <ThemedView
-            className="min-w-[18px] h-[18px] px-one items-center justify-center rounded-full"
-            style={{ backgroundColor: colors.error }}
-          >
-            <ThemedText className="!text-white" type="smallBold">
-              {badgeCount > 99 ? "99+" : badgeCount}
-            </ThemedText>
-          </ThemedView>
-        ) : null}
       </ThemedView>
     </Pressable>
   )
@@ -91,7 +77,7 @@ export function CustomTabList(props) {
   return (
     <View
       {...props}
-      className="absolute w-full p-three justify-center items-center flex-row"
+      className="absolute bottom-0 w-full p-three justify-center items-center flex-row"
     >
       <ThemedView
         type="backgroundElement"

@@ -46,7 +46,6 @@ import {
   previewButton,
 } from "@/lib/api"
 import { setLinkDraft } from "@/lib/nav-draft"
-import NewsScreen from "../news"
 import Streak from "@/components/streak"
 
 function labelFromSlug(slug) {
@@ -535,7 +534,7 @@ export default function HomeScreen() {
     router.push("/compose")
   }
 
-  const openNewsTab = () => {
+  const openNews = () => {
     router.push("/news")
   }
 
@@ -594,8 +593,9 @@ export default function HomeScreen() {
                 }}
               >
                 <GlassCircleButton
-                  onPress={() => openNewsTab()}
+                  onPress={openNews}
                   icon={"newspaper-outline"}
+                  accessibilityLabel={t("news")}
                 />
                 <GlassCircleButton
                   onPress={() => openComposer(null)}

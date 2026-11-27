@@ -35,6 +35,21 @@ Copy-Item backend\.env.example backend\.env
 | `DOMAIN`                                            | Public API domain, used by the Caddy deployment.                |
 | `WEB_CONCURRENCY`                                   | Number of API worker processes.                                 |
 | `DATABASE_URL`                                      | Optional. Overrides the URL built from the `POSTGRES_*` values. |
+| `XAI_API_KEY`, `XAI_MODEL`, `EXAM_AI_PASSWORD`       | Grok API key, model name and shared generation password; generation is disabled unless the key and password are set. |
+
+## Exams
+
+The API creates the new exam tables on startup without deleting existing data. Students can study published packs for their program; moderators with access to the whole program and admins can create classes and review, publish or delete packs. Classes are grouped by year and term. Pack deletion also deletes its questions and their progress.
+
+To generate draft questions, configure `XAI_API_KEY` and a strong `EXAM_AI_PASSWORD` privately in `backend/.env`, then recreate the backend container. Moderators enter the password in the app. Each request accepts one to five PDF, PPTX, DOCX or UTF-8 text files, at most 5 MB each and 100,000 extracted characters in total. PDFs are limited to 50 pages and bounded decoded streams. Extracted text is sent to xAI; source files and extracted text are not retained by the server, although upload handling may use temporary files and the mobile picker may use its cache. Image-only PDFs need OCR before uploading. Moderators must check answers and explanations before publishing. Generated questions are stored, and generating again replaces the existing questions and their progress. Editing a question's content or answer also clears its recorded passes. Generation is limited to one request at a time per backend worker; keep the Compose default of one worker on the current small server.
+
+`exam_generation_log` records generation attempts, status, model and token counts reported by xAI without logging uploaded content or the password. Some failed provider requests may not include token usage. Live code execution and interactive SQL databases are not supported.
+
+The exam streak counts days in UTC on which the student answers at least one question correctly. A missed day resets the streak if unanswered published questions were available; when there are no outstanding questions, the streak is paused. The previous home-visit streak is not migrated.
+
+The existing API trusts `X-User-Id` and is not secure authentication. The AI password protects generation only; exam management and student progress inherit the existing impersonation risk. See the deployment guide before exposing the service publicly.
+
+The legacy `/socials` API and its tables remain available for older app versions. Startup preserves existing rows and creates missing tables, but it cannot recover social data already deleted by an earlier deployment; recover that data from a backup if necessary.
 
 ## Local development
 
@@ -69,7 +84,7 @@ docker compose --env-file backend/.env -f backend/docker-compose.yml up -d --bui
 
 ## Database and seed data
 
-`api/seed-data.json` holds the initial institutions and buttons. `python -m app.seed` loads it, but it **drops and recreates all application tables**. That deletes users, news, and poll votes, so only run it on an empty database or when you deliberately want a reset.
+`api/seed-data.json` holds the initial institutions and buttons. `python -m app.seed` loads it, but it **drops and recreates application tables**. That deletes users, news, and poll votes, so only run it on an empty database or when you deliberately want a reset. To protect older clients, seeding is blocked if legacy social tables already exist.
 
 Open a database shell with:
 
@@ -102,6 +117,14 @@ python -m unittest discover -s tests
 
 Replace `PASSWORD` with your local `POSTGRES_PASSWORD`, URL-encoded if it contains special characters.
 
+The exam API smoke tests use a disposable in-memory database and never touch PostgreSQL:
+
+```powershell
+python -m unittest discover -s tests -p test_exams.py -v
+```
+
+These smoke tests do not replace testing the additive migration and API against PostgreSQL.
+
 ## Helper command: `unimate`
 
 `ops/unimate` wraps the common Docker and admin tasks. Install it once in Bash, from the repository root:
@@ -118,17 +141,19 @@ unimate stop             # stop containers
 unimate status           # show container state
 unimate logs backend     # follow logs; use "db" for the database
 unimate update           # git pull, rebuild the API, wait until healthy
+unimate update -b BRANCH # switch to an origin branch and update it
 unimate list             # list accounts
 unimate grant USER_ID    # make a user admin
 unimate revoke USER_ID   # remove admin access
 unimate delete USER_ID   # delete a user permanently
 unimate chuni USER_ID kdg/acs   # move a user to another institution/program
-unimate seed             # destructive reset, asks for confirmation
+unimate seed             # destructive reset, asks for confirmation; blocked if social tables exist
 unimate backup           # write a database dump to ~/unimate-backups/
 unimate help
 ```
 
 It uses `sudo docker compose` and `git pull --ff-only`, and finds the repository relative to its own location. `unimate update` also updates the helper itself (it lives in the repo), so new commands work right after an update; open a new terminal for refreshed tab completion.
+With `-b`, it fetches the named branch from `origin`, switches to its local branch (creating a tracking branch if necessary), and fast-forwards it. Git refuses conflicting local changes or divergent history; resolve those before retrying. If the fast-forward fails, the checkout may already have switched, but the backend is not rebuilt.
 
 ## Demo data for screenshots
 

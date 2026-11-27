@@ -2,7 +2,6 @@ import { Stack } from "expo-router"
 
 import { useI18n } from "@/hooks/use-i18n"
 import { useTheme } from "@/hooks/use-theme"
-import NewsScreen from "../news"
 
 export default function HomeLayout() {
   const theme = useTheme()
@@ -30,15 +29,9 @@ export default function HomeLayout() {
           headerShadowVisible: false,
         }}
       />
-      <Stack.Screen
-        name="newsCompose"
-        option={{
-          headerBackTitle: t("home"),
-          headerTransparent: true,
-          headerStyle: { backgroundColor: "transparent" },
-          headerShadowVisible: false,
-        }}
-      />
+      <Stack.Screen name="news/index" options={{ title: t("news"), headerBackTitle: t("home") }} />
+      <Stack.Screen name="news/[id]" options={{ title: t("news"), headerBackTitle: t("news") }} />
+      <Stack.Screen name="news/compose" options={{ title: t("news"), headerBackTitle: t("news") }} />
     </Stack>
   )
 }

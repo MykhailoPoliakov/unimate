@@ -31,8 +31,27 @@ case "$1" in
     ;;
 
   update)
+    if [ "$#" -eq 1 ]; then
+      branch=""
+    elif [ "$#" -eq 3 ] && [ "$2" = "-b" ] && [[ "$3" != -* ]] && git check-ref-format --branch "$3" >/dev/null 2>&1; then
+      branch="$3"
+    else
+      echo "Usage: unimate update [-b <branch>]" >&2
+      exit 1
+    fi
+
     echo "Pulling latest code from git and rebuilding backend..."
-    git pull --ff-only
+    if [ -n "$branch" ]; then
+      git fetch origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+      if git show-ref --verify --quiet "refs/heads/$branch"; then
+        git switch -- "$branch"
+      else
+        git switch --track -c "$branch" "origin/$branch"
+      fi
+      git merge --ff-only "refs/remotes/origin/$branch"
+    else
+      git pull --ff-only
+    fi
     chmod +x "$SCRIPT_DIR/unimate" 2>/dev/null || true
     $COMPOSE build backend
     $COMPOSE up -d backend
@@ -87,6 +106,7 @@ case "$1" in
 
   seed)
     echo "WARNING: this drops and recreates all tables, deleting real user data, news and votes."
+    echo "Seeding is blocked while legacy social tables exist."
     read -p "Type YES to confirm: " confirm
     if [ "$confirm" = "YES" ]; then
       $COMPOSE run --rm backend python -m app.seed
@@ -121,7 +141,7 @@ Usage: unimate <command>
   stop                        stop containers
   status                      show container state
   logs [backend|db]           follow logs (default: backend)
-  update                      git pull, rebuild the API, wait until healthy
+  update [-b <branch>]        update current or origin branch, rebuild and wait
   list                        list accounts
   grant <user_id>             make a user admin
   revoke <user_id>            remove admin access

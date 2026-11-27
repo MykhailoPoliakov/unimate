@@ -3,9 +3,11 @@ import { View, Text, AppState, useWindowDimensions } from "react-native"
 import MaskedView from "@react-native-masked-view/masked-view"
 import { LinearGradient as ExpoGradient } from "expo-linear-gradient"
 import Svg, { Defs, LinearGradient, Stop, Path } from "react-native-svg"
-import AsyncStorage from "@react-native-async-storage/async-storage"
 
-const KEY = "studyDays"
+import { useProfile } from "@/hooks/use-profile"
+import { useI18n } from "@/hooks/use-i18n"
+import { examsApi } from "@/lib/api"
+
 const MAX_FONT = 120
 const MIN_FONT = 40
 const SIDE_PADDING = 24
@@ -19,54 +21,42 @@ const STREAK_HEIGHT = 280
 const WEEK = ["M", "T", "W", "T", "F", "S", "S"]
 
 const toKey = (d) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-    d.getDate(),
+  `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(
+    d.getUTCDate(),
   ).padStart(2, "0")}`
 
 const todayKey = () => toKey(new Date())
 
 const getWeekDates = (date = new Date()) => {
   const monday = new Date(date)
-  const day = monday.getDay()
+  const day = monday.getUTCDay()
 
-  monday.setDate(monday.getDate() - (day === 0 ? 6 : day - 1))
-  monday.setHours(0, 0, 0, 0)
+  monday.setUTCDate(monday.getUTCDate() - (day === 0 ? 6 : day - 1))
+  monday.setUTCHours(0, 0, 0, 0)
 
   return Array.from({ length: 7 }, (_, index) => {
     const current = new Date(monday)
-    current.setDate(monday.getDate() + index)
+    current.setUTCDate(monday.getUTCDate() + index)
     return toKey(current)
   })
 }
 
-const calcStreak = (days) => {
-  const set = new Set(days)
-  const d = new Date()
-
-  if (!set.has(toKey(d))) {
-    d.setDate(d.getDate() - 1)
-  }
-
-  let count = 0
-
-  while (set.has(toKey(d))) {
-    count++
-    d.setDate(d.getDate() - 1)
-  }
-
-  return count
-}
-
 export default function Streak({ isFocused }) {
   const { width: screenW } = useWindowDimensions()
-
+  const { profile } = useProfile()
+  const { t } = useI18n()
   const [days, setDays] = useState([])
+  const [streak, setStreak] = useState(0)
+  const [error, setError] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [today, setToday] = useState(todayKey())
+  const [refresh, setRefresh] = useState(0)
 
   useEffect(() => {
     const sub = AppState.addEventListener("change", (state) => {
       if (state === "active") {
         setToday(todayKey())
+        setRefresh((value) => value + 1)
       }
     })
 
@@ -74,47 +64,29 @@ export default function Streak({ isFocused }) {
   }, [])
 
   useEffect(() => {
-    let cancelled = false
+    if (!isFocused || !profile?.userId) return
 
-    AsyncStorage.getItem(KEY).then((raw) => {
-      if (!cancelled && raw) {
-        setDays(JSON.parse(raw))
+    let cancelled = false
+    examsApi.streak(profile.userId).then((result) => {
+      if (!cancelled) {
+        setDays(result.days)
+        setStreak(result.count)
+        setError(false)
+        setLoading(false)
+      }
+    }).catch((err) => {
+      console.error("Could not load exam streak", err)
+      if (!cancelled) {
+        setError(true)
+        setLoading(false)
       }
     })
 
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [isFocused, profile?.userId, today, refresh])
 
-  useEffect(() => {
-    if (!isFocused) return
-
-    let cancelled = false
-
-    const markToday = async () => {
-      const raw = await AsyncStorage.getItem(KEY)
-      const saved = raw ? JSON.parse(raw) : []
-
-      const next = saved.includes(today) ? saved : [...saved, today]
-
-      if (next !== saved) {
-        await AsyncStorage.setItem(KEY, JSON.stringify(next))
-      }
-
-      if (!cancelled) {
-        setDays(next)
-      }
-    }
-
-    markToday()
-
-    return () => {
-      cancelled = true
-    }
-  }, [isFocused, today])
-
-  const streak = calcStreak(days)
   const isFired = days.includes(today)
 
   const weekDates = getWeekDates(new Date())
@@ -129,6 +101,12 @@ export default function Streak({ isFocused }) {
   const fitted = available / (len * DIGIT_RATIO + FLAME_RATIO * FLAME_ASPECT)
 
   const fontSize = Math.max(MIN_FONT, Math.min(MAX_FONT, fitted))
+
+  if (error || loading) {
+    return <View style={{ height: STREAK_HEIGHT, justifyContent: "center", alignItems: "center" }}>
+      <Text style={{ color: "#9a9aa0" }}>{t(error ? "examStreakError" : "loading")}</Text>
+    </View>
+  }
 
   return (
     <View

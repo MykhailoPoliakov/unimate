@@ -47,6 +47,24 @@ export function cooldownMessage(error, t, fallback) {
   return t("postCooldown", { n: minutes })
 }
 
+async function readResponse(response) {
+  if (response.status === 204) return null
+
+  const text = await response.text()
+  let data = null
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      data = text
+    }
+  }
+  if (!response.ok) {
+    throw new ApiError(response.status, data?.detail ?? data)
+  }
+  return data
+}
+
 async function request(
   path,
   { method = "GET", body, userId, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS } = {},
@@ -65,23 +83,7 @@ async function request(
       signal: controller.signal,
     })
 
-    if (response.status === 204) return null
-
-    const text = await response.text()
-    let data = null
-    if (text) {
-      try {
-        data = JSON.parse(text)
-      } catch {
-        data = text
-      }
-    }
-
-    if (!response.ok) {
-      const detail = data?.detail ?? data
-      throw new ApiError(response.status, detail)
-    }
-    return data
+    return await readResponse(response)
   } catch (error) {
     if (controller.signal.aborted) {
       throw new ApiError(408, { code: "request_timeout" })
@@ -99,6 +101,59 @@ export const api = {
   patch: (path, body, userId) =>
     request(path, { method: "PATCH", body, userId }),
   delete: (path, userId) => request(path, { method: "DELETE", userId }),
+}
+
+export const examsApi = {
+  classes: (userId, manage = false) =>
+    api.get(manage ? "/exams/manage/classes" : "/exams/classes", userId),
+  programs: (userId) => api.get("/exams/programs", userId),
+  createClass: (userId, data) => api.post("/exams/classes", data, userId),
+  deleteClass: (userId, id) => api.delete(`/exams/classes/${id}`, userId),
+  packs: (userId, id, manage = false) =>
+    api.get(`/exams/classes/${id}/packs?manage=${manage}`, userId),
+  createPack: (userId, id, data) =>
+    api.post(`/exams/classes/${id}/packs`, data, userId),
+  deletePack: (userId, id) => api.delete(`/exams/packs/${id}`, userId),
+  questions: (userId, id, manage = false) =>
+    api.get(`/exams/packs/${id}/questions?manage=${manage}`, userId),
+  replaceQuestions: (userId, id, data) =>
+    api.put(`/exams/packs/${id}/questions`, data, userId),
+  publish: (userId, id, published) =>
+    api.put(`/exams/packs/${id}/published?published=${published}`, undefined, userId),
+  answer: (userId, id, choiceIndex) =>
+    api.post(`/exams/questions/${id}/answer`, { choice_index: choiceIndex }, userId),
+  streak: (userId) => api.get("/exams/streak", userId),
+}
+
+export async function generateExamQuestions(userId, packId, password, counts, files) {
+  const form = new FormData()
+  form.append("password", password)
+  form.append("multiple_choice", String(counts.multipleChoice))
+  form.append("true_false", String(counts.trueFalse))
+  for (const file of files) {
+    if (Platform.OS === "web") {
+      if (!file.file) throw new Error("Cannot read the selected file")
+      form.append("files", file.file, file.name)
+    } else {
+      form.append("files", { uri: file.uri, name: file.name, type: file.mimeType ?? "application/octet-stream" })
+    }
+  }
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 120_000)
+  try {
+    const response = await fetch(`${API_BASE_URL}/exams/packs/${packId}/generate`, {
+      method: "POST",
+      headers: { "X-User-Id": String(userId), Accept: "application/json" },
+      body: form,
+      signal: controller.signal,
+    })
+    return await readResponse(response)
+  } catch (error) {
+    if (controller.signal.aborted) throw new ApiError(408, { code: "request_timeout" })
+    throw error
+  } finally {
+    clearTimeout(timeout)
+  }
 }
 
 export function listInstitutions() {

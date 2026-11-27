@@ -20,6 +20,7 @@ unimate status
 unimate logs backend
 unimate logs db
 unimate update
+unimate update -b BRANCH
 unimate list
 unimate grant USER_ID
 unimate revoke USER_ID
@@ -31,6 +32,8 @@ unimate help
 ```
 
 The helper finds the repository relative to its own location, so `unimate` works from any directory. It uses `sudo docker compose` for Compose commands and `git pull --ff-only` for updates. `unimate update` pulls the latest code, which includes the helper itself, and rebuilds the API, so new commands are available as soon as it finishes. Open a new terminal (or run `source backend/ops/install.sh` again) to refresh tab completions.
+
+Use `unimate update -b BRANCH` to fetch a branch from `origin`, switch to its local branch (creating a tracking branch if needed), and fast-forward before rebuilding. Conflicting local changes or divergent local history must be resolved first. If the fast-forward fails, the checkout may already have switched, but the backend is not rebuilt. This switches the server's checkout and deploys that branch; check that it is compatible with the existing database and deployed mobile clients before running it.
 
 ## Current deployment: finish setup
 
@@ -117,6 +120,8 @@ sudo journalctl -u caddy -n 100 --no-pager
 
 The API docs are available at `https://api.unimate.be/docs`. The current API's client-supplied `X-User-Id` identity is not secure authentication; do not expose real users' private data or admin operations publicly until proper authentication and authorization have been implemented.
 
+Exam tables are added automatically on backend startup; back up the database before deploying and do not run the destructive test suite or seed command against production. To enable question generation, set `XAI_API_KEY` and `EXAM_AI_PASSWORD` in `backend/.env`, optionally set `XAI_MODEL`, and recreate the backend container. Keep both secrets out of the app build and logs. The password only protects AI generation: other exam-management actions still inherit the insecure identity scheme described above. Uploaded content is sent to xAI, and token usage is recorded in `exam_generation_log` when returned by the provider.
+
 ### 4. Configure the mobile app
 
 Set `EXPO_PUBLIC_API_URL` to `https://api.unimate.be` in the Expo/EAS production environment **before** building the mobile app. The value is compiled into the app; changing the server's `.env` does not update an existing mobile build. Never use `localhost`, `127.0.0.1`, or port `8001` in a production mobile build.
@@ -191,7 +196,7 @@ Use this section only when setting up a new server and empty database. If the da
    sudo docker compose --env-file backend/.env -f backend/docker-compose.yml run --rm backend python -m app.seed
    ```
 
-   **Seeding drops and recreates application tables and deletes app data**, including users, news, and poll votes. Never run this for normal starts, updates, or troubleshooting.
+   **Seeding drops and recreates application tables and deletes app data**, including users, news, and poll votes. It refuses to run when legacy social tables exist, to preserve their data. Never run this for normal starts, updates, or troubleshooting.
 
 7. Start and check the backend:
 

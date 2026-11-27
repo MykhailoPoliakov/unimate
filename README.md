@@ -8,6 +8,7 @@ Students pick their university, study program, and year once. UniMate then shows
 
 - **Home** – quick-access buttons for the services of your university, such as the learning platform and student services, plus your personal timetable link.
 - **News** – posts from your institution, targeted by university, program, and year. News can include images, links, and polls.
+- **Exams** – practice published questions by class and term, track progress, and build a daily study streak. Moderators and admins can review AI-generated question packs.
 - **Notifications** – optional push notifications for new news.
 - **Languages** – English, Dutch, German, French, Ukrainian, and Russian.
 - **Privacy first** – no email or password sign-up. The app creates an anonymous profile, and you can delete it at any time from the menu.

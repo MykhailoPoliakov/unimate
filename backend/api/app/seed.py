@@ -2,9 +2,18 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 
 from app.db import Base, SessionLocal, engine
+from app.exam_models import (  # noqa: F401 — register exam tables for destructive reset
+    ExamClass,
+    ExamGenerationLog,
+    ExamPack,
+    ExamPass,
+    ExamQuestion,
+    ExamStreak,
+    ExamStudyDay,
+)
 from app.models import (  # noqa: F401 — register every table for drop_all
     Button,
     ButtonTranslation,
@@ -13,6 +22,8 @@ from app.models import (  # noqa: F401 — register every table for drop_all
     NewsTranslation,
     NewsVote,
     Program,
+    Social,
+    SocialTranslation,
     User,
 )
 
@@ -31,6 +42,9 @@ def load_seed_data() -> dict:
 
 
 def reset_database() -> None:
+    inspector = inspect(engine)
+    if inspector.has_table("socials") or inspector.has_table("social_translations"):
+        raise RuntimeError("Seed is blocked while legacy social tables exist; their data must be preserved")
     print("Resetting configured database")
     Base.metadata.drop_all(bind=engine)
     engine.dispose()

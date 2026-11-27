@@ -7,7 +7,8 @@ from app.audience import moderator_scope
 from app.content import parse_json_list
 from app.db import get_db
 from app.deps import require_admin
-from app.models import Button, Institution, News, Program, User
+from app.exam_models import ExamClass
+from app.models import Button, Institution, News, Program, Social, User
 from app.schemas import InstitutionCreate, InstitutionOut, NameUpdate, ProgramCreate, ProgramOut
 
 router = APIRouter(prefix="/institutions", tags=["institutions"])
@@ -17,7 +18,10 @@ def _program_delete_conflict(db: Session, program: Program) -> str | None:
     if db.scalar(select(func.count()).select_from(User).where(User.program_id == program.id)):
         return "Move users to another program before deleting this program"
 
-    for model in (Button, News):
+    if db.scalar(select(func.count()).select_from(ExamClass).where(ExamClass.program_id == program.id)):
+        return "Remove exam classes before deleting this program"
+
+    for model in (Button, News, Social):
         if db.scalar(
             select(func.count()).select_from(model).where(model.program_id == program.id)
         ):
@@ -89,7 +93,7 @@ def delete_institution(
         if conflict:
             raise HTTPException(409, conflict)
 
-    for model in (Button, News):
+    for model in (Button, News, Social):
         if db.scalar(
             select(func.count()).select_from(model).where(model.institution_id == institution.id)
         ):
