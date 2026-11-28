@@ -1,5 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Stack, useFocusEffect, usePathname, useRouter } from 'expo-router';
+import { useFocusEffect, usePathname, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { useCallback, useEffect, useRef } from 'react';
 import { Alert, RefreshControl, ScrollView } from 'react-native';
@@ -101,23 +101,6 @@ export default function NewsScreen() {
 
   return (
     <ThemedView className="flex-1 bg-transparent">
-      <Stack.Screen
-        options={{
-          headerRight: () => canManageNews ? (
-            <PressScale
-              accessibilityRole="button"
-              accessibilityLabel={t('newPost')}
-              onPress={() => router.push('/news/compose')}
-              pressedScale={0.94}>
-              <ThemedView
-                type="backgroundSelected"
-                className="w-[40px] h-[40px] rounded-five items-center justify-center">
-                <Ionicons name="add" size={22} color={theme.primary} />
-              </ThemedView>
-            </PressScale>
-          ) : null,
-        }}
-      />
       <GradientBackground />
       <SafeAreaView className="flex-1" edges={[]} style={{ paddingTop: headerHeight }}>
         <ScrollView
@@ -142,6 +125,21 @@ export default function NewsScreen() {
               colors={[theme.primary]}
             />
           }>
+          {canManageNews && (
+            <ThemedView className="items-end bg-transparent">
+              <PressScale
+                accessibilityRole="button"
+                accessibilityLabel={t('newPost')}
+                onPress={() => router.push('/news/compose')}
+                pressedScale={0.94}>
+                <ThemedView
+                  type="backgroundSelected"
+                  className="w-[40px] h-[40px] rounded-five items-center justify-center">
+                  <Ionicons name="add" size={22} color={theme.primary} />
+                </ThemedView>
+              </PressScale>
+            </ThemedView>
+          )}
           {posts.length === 0 ? (
             <ThemedView className="items-center py-six bg-transparent">
               <ThemedText themeColor="textSecondary" className="text-center">

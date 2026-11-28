@@ -16,10 +16,9 @@ const card = { backgroundColor: "#171a1d", borderColor: "#30343a", borderWidth: 
 const input = { color: "#f2f0ea", backgroundColor: "#22262a", borderRadius: 10, padding: 12, minHeight: 44 }
 const row = { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }
 
-function validDate(value) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false
-  const parsed = new Date(`${value}T00:00:00Z`)
-  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+function currentAcademicYear() {
+  const now = new Date()
+  return now.getUTCFullYear() - (now.getUTCMonth() < 8 ? 1 : 0)
 }
 
 function Button({ title, onPress, disabled, danger }) {
@@ -87,8 +86,7 @@ function ExamsContent({ profile }) {
   const [className, setClassName] = useState("")
   const [year, setYear] = useState(1)
   const [term, setTerm] = useState(1)
-  const [startDate, setStartDate] = useState("")
-  const [endDate, setEndDate] = useState("")
+  const [academicYear, setAcademicYear] = useState(() => String(currentAcademicYear()))
   const [showClassForm, setShowClassForm] = useState(false)
   const [packName, setPackName] = useState("")
   const [order, setOrder] = useState("1")
@@ -145,8 +143,7 @@ function ExamsContent({ profile }) {
     setPacks(data)
     setSelectedClass(cls)
     setSelectedPack(null)
-    setStartDate(cls.start_date ?? "")
-    setEndDate(cls.end_date ?? "")
+    setAcademicYear(String(cls.academic_year_start ?? currentAcademicYear()))
   })
 
   const openPack = (pack) => run(async () => {
@@ -193,12 +190,13 @@ function ExamsContent({ profile }) {
   const selectedQuestion = questions[questionIndex]
   const complete = questions.length > 0 && questions.every((question) => question.passed)
   const selectedProgram = programs.find((program) => program.selected)
+  const missingSelectionSupport = programs.length > 0 && programs.every((program) => typeof program.selected !== "boolean")
   const validDuration = Number.isInteger(selectedProgram?.duration_years) && selectedProgram.duration_years > 0
   const yearCount = validDuration ? Math.min(selectedProgram.duration_years, 20) : 0
   const visibleClasses = manage ? classes.filter((cls) => cls.program_id === selectedProgram?.id) : classes
-  const validSchedule = validDate(startDate) && validDate(endDate) && startDate <= endDate
+  const validAcademicYear = /^\d{4}$/.test(academicYear) && Number(academicYear) >= 1900 && Number(academicYear) <= 9998
   const canCreateClass = !!selectedProgram && year >= 1 && year <= yearCount &&
-    (term === 1 || term === 2) && !!className.trim() && validSchedule
+    (term === 1 || term === 2) && !!className.trim() && validAcademicYear && selectedProgram.academic_year_supported === true
 
   return (
     <View style={{ flex: 1 }}>
@@ -213,8 +211,7 @@ function ExamsContent({ profile }) {
                 setClassesLoaded(false)
                 setError("")
                 setShowClassForm(false)
-                setStartDate("")
-                setEndDate("")
+                setAcademicYear(String(currentAcademicYear()))
                 setManage(!manage)
               }} />}
           </View>
@@ -237,8 +234,12 @@ function ExamsContent({ profile }) {
               {manage && <>
                 {selectedProgram
                   ? <ThemedText type="smallBold">{selectedProgram.institution} · {selectedProgram.name}</ThemedText>
-                  : <ThemedText themeColor="textSecondary">{t("examSelectedProgramUnavailable")}</ThemedText>}
+                  : <ThemedText themeColor="textSecondary">{t(missingSelectionSupport
+                    ? "examBackendUpdateRequired"
+                    : profile?.role === "admin" ? "examAdminProgramUnavailable" : "examSelectedProgramUnavailable")}</ThemedText>}
               </>}
+              {manage && selectedProgram && selectedProgram.academic_year_supported !== true &&
+                <ThemedText style={{ color: "#ef8d99" }}>{t("examBackendUpdateRequired")}</ThemedText>}
               {(!manage || selectedProgram) && <>
                 <View style={{ ...row, justifyContent: "space-between" }}>
                   <ThemedText type="smallBold">{t("examClasses")}</ThemedText>
@@ -251,7 +252,7 @@ function ExamsContent({ profile }) {
                   <ThemedText type="small">{t("examClassName")}</ThemedText>
                   <Field value={className} onChangeText={(value) => { setClassName(value); setError("") }}
                     placeholder={t("examClassName")} maxLength={200} editable={!busy} />
-                  <ThemedText type="small">{t("examYear")}</ThemedText>
+                  <ThemedText type="small">{t("examStudyYear")}</ThemedText>
                   {!validDuration ? <ThemedText style={{ color: "#ef8d99" }}>{t("examInvalidDuration")}</ThemedText> : null}
                   <View style={row} accessibilityRole="radiogroup">
                     {Array.from({ length: yearCount }, (_, index) => index + 1).map((value) =>
@@ -263,31 +264,29 @@ function ExamsContent({ profile }) {
                     {[1, 2].map((value) => <Choice key={value} title={t("examTermChoice", { term: value })}
                       selected={term === value} disabled={busy} onPress={() => { setTerm(value); setError("") }} />)}
                   </View>
-                  <ThemedText type="small">{t("examStartDate")}</ThemedText>
-                  <Field value={startDate} onChangeText={setStartDate} label={t("examStartDate")} placeholder="YYYY-MM-DD" maxLength={10} editable={!busy} />
-                  <ThemedText type="small">{t("examEndDate")}</ThemedText>
-                  <Field value={endDate} onChangeText={setEndDate} label={t("examEndDate")} placeholder="YYYY-MM-DD" maxLength={10} editable={!busy} />
-                  <ThemedText type="small" themeColor="textSecondary">{t("examDateHelp")}</ThemedText>
+                  <ThemedText type="small">{t("examAcademicYear")}</ThemedText>
+                  <Field value={academicYear} onChangeText={setAcademicYear} label={t("examAcademicYear")}
+                    placeholder="2026" keyboardType="number-pad" maxLength={4} editable={!busy} />
+                  <ThemedText type="small" themeColor="textSecondary">{validAcademicYear
+                    ? `${academicYear}–${Number(academicYear) + 1}` : t("examAcademicYearHelp")}</ThemedText>
                   <View style={row}>
                     <Button title={t("examCreate")} disabled={busy || !canCreateClass} onPress={() => run(async () => {
                       try {
                         await examsApi.createClass(userId, { program_id: selectedProgram.id, name: className.trim(), year, term,
-                          start_date: startDate, end_date: endDate })
+                          academic_year_start: Number(academicYear) })
                       } catch (err) {
                         if (err.status === 409) throw new Error(t("examDuplicateClass"))
                         throw err
                       }
                       setClassName("")
-                      setStartDate("")
-                      setEndDate("")
+                      setAcademicYear(String(currentAcademicYear()))
                       setShowClassForm(false)
                       setError("")
                       await loadClasses()
                     })} />
                     <Button title={t("cancel")} disabled={busy} onPress={() => {
                       setClassName("")
-                      setStartDate("")
-                      setEndDate("")
+                      setAcademicYear(String(currentAcademicYear()))
                       setShowClassForm(false)
                       setError("")
                     }} />
@@ -302,8 +301,8 @@ function ExamsContent({ profile }) {
                   </View>
                   <ThemedText type="small" themeColor="textSecondary">{t("examTerm", { year: cls.year, term: cls.term })}</ThemedText>
                   <ThemedText type="small" themeColor="textSecondary">{t(cls.active ? "examActive" : "examInactive")}</ThemedText>
-                  {cls.start_date && cls.end_date && <ThemedText type="small" themeColor="textSecondary">
-                    {cls.start_date} – {cls.end_date} (UTC)
+                  {cls.academic_year_start != null && <ThemedText type="small" themeColor="textSecondary">
+                    {cls.academic_year_start}–{cls.academic_year_start + 1}
                   </ThemedText>}
                   {!manage && <>
                     <ThemedText type="small" themeColor="textSecondary">{t("examProgress", { passed: cls.passed, total: cls.total })}</ThemedText>
@@ -321,17 +320,21 @@ function ExamsContent({ profile }) {
           {selectedClass && !selectedPack && <>
             <ThemedText type="subtitle">{selectedClass.name}</ThemedText>
             <ThemedText type="small">{t("examTerm", { year: selectedClass.year, term: selectedClass.term })}</ThemedText>
-            {manage && <View style={card}>
-              <ThemedText type="smallBold">{t("examSchedule")}</ThemedText>
-              <ThemedText type="small">{t("examStartDate")}</ThemedText>
-              <Field value={startDate} onChangeText={setStartDate} label={t("examStartDate")} placeholder="YYYY-MM-DD" maxLength={10} editable={!busy} />
-              <ThemedText type="small">{t("examEndDate")}</ThemedText>
-              <Field value={endDate} onChangeText={setEndDate} label={t("examEndDate")} placeholder="YYYY-MM-DD" maxLength={10} editable={!busy} />
-              <ThemedText type="small" themeColor="textSecondary">{t("examDateHelp")}</ThemedText>
-              <Button title={t("examSaveSchedule")} disabled={busy || !validSchedule ||
-                (startDate === selectedClass.start_date && endDate === selectedClass.end_date)} onPress={() => run(async () => {
-                  const updated = await examsApi.updateClassSchedule(userId, selectedClass.id, { start_date: startDate, end_date: endDate })
-                  setSelectedClass(updated)
+            {manage && selectedProgram?.academic_year_supported && <View style={card}>
+              <ThemedText type="smallBold">{t("examAcademicYear")}</ThemedText>
+              <Field value={academicYear} onChangeText={setAcademicYear} label={t("examAcademicYear")}
+                placeholder="2026" keyboardType="number-pad" maxLength={4} editable={!busy} />
+              <ThemedText type="small" themeColor="textSecondary">{validAcademicYear
+                ? `${academicYear}–${Number(academicYear) + 1}` : t("examAcademicYearHelp")}</ThemedText>
+              <Button title={t("examSaveAcademicYear")} disabled={busy || !validAcademicYear ||
+                Number(academicYear) === selectedClass.academic_year_start} onPress={() => run(async () => {
+                  try {
+                    const updated = await examsApi.updateClassAcademicYear(userId, selectedClass.id, { academic_year_start: Number(academicYear) })
+                    setSelectedClass(updated)
+                  } catch (err) {
+                    if (err.status === 409) throw new Error(t("examDuplicateClass"))
+                    throw err
+                  }
                 })} />
             </View>}
             {packs.length === 0 && <ThemedText>{t("examNoPacks")}</ThemedText>}

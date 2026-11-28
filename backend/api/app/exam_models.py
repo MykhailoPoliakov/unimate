@@ -13,7 +13,8 @@ class ExamClass(Base):
     __table_args__ = (
         CheckConstraint("year > 0"),
         CheckConstraint("term IN (1, 2)"),
-        UniqueConstraint("program_id", "year", "term", "name"),
+        UniqueConstraint("program_id", "year", "term", "name", "academic_year_start",
+                         name="exam_classes_academic_year_key"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -21,6 +22,7 @@ class ExamClass(Base):
     year: Mapped[int]
     term: Mapped[int]
     name: Mapped[str] = mapped_column(String(200))
+    academic_year_start: Mapped[int | None]
     start_date: Mapped[date | None] = mapped_column(Date)
     end_date: Mapped[date | None] = mapped_column(Date)
 

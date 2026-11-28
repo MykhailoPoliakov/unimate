@@ -8,7 +8,7 @@ import types
 import unittest
 import uuid
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -49,6 +49,7 @@ from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.exam_models import ExamGenerationLog, ExamPack, ExamPass, ExamQuestion, ExamStreak  # noqa: E402
+from app.academic import academic_year_start  # noqa: E402
 from app.exam_generation import extract_file, generate_questions  # noqa: E402
 from app.models import Institution, Program, Social, SocialTranslation, User  # noqa: E402
 from app.routers import exams, users  # noqa: E402
@@ -104,23 +105,28 @@ class ExamApiTests(unittest.TestCase):
         self.assertEqual(pack.status_code, 201, pack.text)
         return cls.json()["id"], pack.json()["id"]
 
-    def test_class_schedule_progress_and_legacy_clients(self):
+    def test_class_academic_year_progress_and_legacy_clients(self):
         today = datetime.now(timezone.utc).date()
-        def create(name, **dates):
+        current_year = academic_year_start(today)
+        current_term = 1 if today.month >= 9 else 2
+        def create(name, **options):
             return self.request("POST", "/exams/classes", self.moderator, json={
-                "program_id": self.program_id, "year": 1, "term": 1, "name": name, **dates,
+                "program_id": self.program_id, "year": 1, "term": current_term, "name": name, **options,
             })
 
         old = create("A old client")
         self.assertEqual(old.status_code, 201, old.text)
-        active = create("Z active", start_date=today.isoformat(), end_date=today.isoformat())
+        self.assertEqual(old.json()["academic_year_start"], current_year)
+        active = create("Z active", academic_year_start=current_year)
         self.assertEqual(active.status_code, 201, active.text)
-        future = create("B future", start_date=(today + timedelta(days=1)).isoformat(),
-                        end_date=(today + timedelta(days=2)).isoformat())
+        future = create("B future", academic_year_start=current_year + 1)
         self.assertEqual(future.status_code, 201, future.text)
         self.assertEqual(create("Partial", start_date=today.isoformat()).status_code, 422)
         self.assertEqual(create("Reversed", start_date=(today + timedelta(days=1)).isoformat(),
                                 end_date=today.isoformat()).status_code, 422)
+        self.assertEqual(create("Invalid", academic_year_start=10000).status_code, 422)
+        self.assertEqual(create("Z active", academic_year_start=current_year).status_code, 409)
+        self.assertEqual(create("Z active", academic_year_start=current_year + 1).status_code, 201)
         cls_id = active.json()["id"]
         with Session() as db:
             published = ExamPack(class_id=cls_id, name="Published", published=True)
@@ -137,25 +143,44 @@ class ExamApiTests(unittest.TestCase):
                         ExamPass(user_id=uuid.UUID(self.moderator), question_id=questions[1].id)])
             db.commit()
         classes = self.request("GET", "/exams/classes", self.student).json()
-        self.assertEqual([item["name"] for item in classes], ["Z active", "A old client", "B future"])
-        self.assertEqual((classes[0]["active"], classes[0]["passed"], classes[0]["total"]), (True, 1, 2))
-        self.assertEqual((classes[1]["active"], classes[1]["passed"], classes[1]["total"]), (False, 0, 0))
+        self.assertEqual([item["name"] for item in classes], ["A old client", "Z active", "B future", "Z active"])
+        self.assertEqual((classes[1]["active"], classes[1]["passed"], classes[1]["total"]), (True, 1, 2))
+        self.assertEqual((classes[0]["active"], classes[0]["passed"], classes[0]["total"]), (True, 0, 0))
         self.assertFalse(classes[2]["active"])
         self.assertEqual(self.request("GET", f"/exams/classes/{future.json()['id']}/packs", self.student).status_code, 200)
-        schedule = {"start_date": (today - timedelta(days=2)).isoformat(), "end_date": (today - timedelta(days=1)).isoformat()}
-        self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/schedule", self.limited, json=schedule).status_code, 404)
-        self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/schedule", self.student, json=schedule).status_code, 403)
-        updated = self.request("PUT", f"/exams/classes/{cls_id}/schedule", self.moderator, json=schedule)
+        academic_year = {"academic_year_start": current_year - 1}
+        self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/academic-year", self.limited, json=academic_year).status_code, 404)
+        self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/academic-year", self.student, json=academic_year).status_code, 403)
+        updated = self.request("PUT", f"/exams/classes/{cls_id}/academic-year", self.moderator, json=academic_year)
         self.assertEqual(updated.status_code, 200, updated.text)
         self.assertFalse(updated.json()["active"])
-        self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/schedule", self.moderator,
-                                      json={"start_date": today.isoformat(), "end_date": "bad"}).status_code, 422)
-        self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/schedule", self.moderator, json={}).status_code, 422)
+        self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/academic-year", self.moderator,
+                                      json={"academic_year_start": current_year + 1}).status_code, 409)
+        legacy = self.request("PUT", f"/exams/classes/{cls_id}/schedule", self.moderator,
+                              json={"start_date": f"{current_year}-09-01", "end_date": f"{current_year}-12-31"})
+        self.assertEqual(legacy.status_code, 200, legacy.text)
+        self.assertEqual(legacy.json()["academic_year_start"], current_year)
         with Session() as db:
             db.get(ExamPack, published.id).published = False
             db.commit()
         item = next(item for item in self.request("GET", "/exams/classes", self.student).json() if item["id"] == cls_id)
         self.assertEqual((item["passed"], item["total"]), (0, 0))
+
+    def test_fixed_term_boundaries(self):
+        cls = types.SimpleNamespace(id=1, program_id=self.program_id, year=1, term=1, name="Class",
+                                    academic_year_start=2026, start_date=None, end_date=None)
+        for day, term1_active, term2_active in [
+            (date(2026, 8, 31), False, False),
+            (date(2026, 9, 1), True, False),
+            (date(2026, 12, 31), True, False),
+            (date(2027, 1, 1), False, True),
+            (date(2027, 8, 31), False, True),
+            (date(2027, 9, 1), False, False),
+        ]:
+            cls.term = 1
+            self.assertEqual(exams.class_data(cls, day)["active"], term1_active, day)
+            cls.term = 2
+            self.assertEqual(exams.class_data(cls, day)["active"], term2_active, day)
 
     def test_selected_management_program_keeps_existing_permissions(self):
         with Session() as db:
@@ -179,6 +204,22 @@ class ExamApiTests(unittest.TestCase):
         self.assertEqual(self.request("POST", "/exams/classes", self.limited, json={
             "program_id": other_id, "year": 1, "term": 1, "name": "Unauthorized",
         }).status_code, 404)
+
+    def test_admin_can_manage_selected_program(self):
+        with Session() as db:
+            admin = User(program_id=self.program_id, enrollment_year=2025, role="admin")
+            db.add(admin)
+            db.commit()
+            admin_id = str(admin.id)
+        programs = self.request("GET", "/exams/programs", admin_id)
+        self.assertEqual(programs.status_code, 200, programs.text)
+        selected = [program for program in programs.json() if program["selected"]]
+        self.assertEqual([program["id"] for program in selected], [self.program_id])
+        response = self.request("POST", "/exams/classes", admin_id, json={
+            "program_id": self.program_id, "year": 1, "term": 1, "name": "Admin class",
+            "start_date": "2026-01-01", "end_date": "2026-12-31",
+        })
+        self.assertEqual(response.status_code, 201, response.text)
 
     def test_generation_review_progress_and_cascade(self):
         cls, pack = self.create_pack()

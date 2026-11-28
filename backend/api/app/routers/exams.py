@@ -2,7 +2,7 @@ import json
 import os
 import secrets
 from threading import Lock
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from pydantic import ValidationError
@@ -12,12 +12,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.academic import academic_year_start
 from app.audience import moderator_scope
 from app.db import get_db
 from app.deps import get_current_user, require_news_manager
 from app.exam_generation import extract_material, generate_questions
 from app.exam_models import ExamClass, ExamGenerationLog, ExamPack, ExamPass, ExamQuestion, ExamStreak, ExamStudyDay
-from app.exam_schemas import ExamAnswerIn, ExamClassIn, ExamClassSchedule, ExamGenerateIn, ExamPackIn, ExamQuestionIn, ExamQuestionReview
+from app.exam_schemas import ExamAnswerIn, ExamClassAcademicYear, ExamClassIn, ExamClassSchedule, ExamGenerateIn, ExamPackIn, ExamQuestionIn, ExamQuestionReview
 from app.exam_streak import current_streak, expire_program_streaks, expire_user_streak
 from app.models import Institution, Program, User
 
@@ -85,9 +86,14 @@ def pack_data(pack: ExamPack) -> dict:
 
 
 def class_data(cls: ExamClass, today) -> dict:
+    academic_year = cls.academic_year_start
+    if academic_year is None:
+        academic_year = academic_year_start(cls.start_date or today)
+    term = 1 if today.month >= 9 else 2
     return {"id": cls.id, "program_id": cls.program_id, "year": cls.year, "term": cls.term,
             "name": cls.name, "start_date": cls.start_date, "end_date": cls.end_date,
-            "active": bool(cls.start_date and cls.end_date and cls.start_date <= today <= cls.end_date)}
+            "academic_year_start": academic_year,
+            "active": academic_year == academic_year_start(today) and cls.term == term}
 
 
 def question_snapshot(db: Session, pack_id: int) -> list:
@@ -102,7 +108,8 @@ def question_snapshot(db: Session, pack_id: int) -> list:
 def management_programs(user: User = Depends(require_news_manager), db: Session = Depends(get_db)):
     programs = db.scalars(select(Program).join(Institution).order_by(Institution.name, Program.name)).all()
     return [{"id": program.id, "institution": program.institution.name, "name": program.name,
-             "duration_years": program.duration_years, "selected": program.id == user.program_id}
+             "duration_years": program.duration_years, "selected": program.id == user.program_id,
+             "academic_year_supported": True}
             for program in programs if can_manage(user, program)]
 
 
@@ -144,7 +151,15 @@ def create_class(data: ExamClassIn, user: User = Depends(require_news_manager), 
         raise HTTPException(404, "Program not found")
     if data.year > program.duration_years:
         raise HTTPException(422, "Year exceeds program duration")
-    cls = ExamClass(**data.model_dump())
+    values = data.model_dump()
+    academic_year = data.academic_year_start
+    if academic_year is None:
+        academic_year = academic_year_start(data.start_date or datetime.now(timezone.utc).date())
+    values["academic_year_start"] = academic_year
+    if data.start_date is None:
+        values["start_date"] = date(academic_year, 9, 1) if data.term == 1 else date(academic_year + 1, 1, 1)
+        values["end_date"] = date(academic_year, 12, 31) if data.term == 1 else date(academic_year + 1, 8, 31)
+    cls = ExamClass(**values)
     db.add(cls)
     try:
         db.commit()
@@ -152,7 +167,7 @@ def create_class(data: ExamClassIn, user: User = Depends(require_news_manager), 
         db.rollback()
         raise HTTPException(409, "Class already exists") from error
     db.refresh(cls)
-    return {"id": cls.id, **data.model_dump()}
+    return class_data(cls, datetime.now(timezone.utc).date())
 
 
 @router.put("/classes/{class_id}/schedule")
@@ -161,7 +176,27 @@ def update_class_schedule(class_id: int, data: ExamClassSchedule,
     cls = managed_class(db, user, class_id)
     cls.start_date = data.start_date
     cls.end_date = data.end_date
-    db.commit()
+    cls.academic_year_start = academic_year_start(data.start_date)
+    try:
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(409, "Class already exists") from error
+    return class_data(cls, datetime.now(timezone.utc).date())
+
+
+@router.put("/classes/{class_id}/academic-year")
+def update_class_academic_year(class_id: int, data: ExamClassAcademicYear,
+                               user: User = Depends(require_news_manager), db: Session = Depends(get_db)):
+    cls = managed_class(db, user, class_id)
+    cls.academic_year_start = data.academic_year_start
+    cls.start_date = date(data.academic_year_start, 9, 1) if cls.term == 1 else date(data.academic_year_start + 1, 1, 1)
+    cls.end_date = date(data.academic_year_start, 12, 31) if cls.term == 1 else date(data.academic_year_start + 1, 8, 31)
+    try:
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(409, "Class already exists") from error
     return class_data(cls, datetime.now(timezone.utc).date())
 
 

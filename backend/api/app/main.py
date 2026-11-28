@@ -30,6 +30,25 @@ async def lifespan(app: FastAPI):
         ])
         connection.execute(text("ALTER TABLE exam_classes ADD COLUMN IF NOT EXISTS start_date DATE"))
         connection.execute(text("ALTER TABLE exam_classes ADD COLUMN IF NOT EXISTS end_date DATE"))
+        connection.execute(text("ALTER TABLE exam_classes ADD COLUMN IF NOT EXISTS academic_year_start INTEGER"))
+        connection.execute(text("""
+            UPDATE exam_classes SET academic_year_start = (
+                EXTRACT(YEAR FROM COALESCE(start_date, (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date)) -
+                CASE WHEN EXTRACT(MONTH FROM COALESCE(start_date, (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date)) < 9
+                     THEN 1 ELSE 0 END
+            )::integer WHERE academic_year_start IS NULL
+        """))
+        constraints = inspect(connection).get_unique_constraints("exam_classes")
+        columns = {"program_id", "year", "term", "name", "academic_year_start"}
+        if not any(set(item["column_names"]) == columns for item in constraints):
+            connection.execute(text(
+                "ALTER TABLE exam_classes ADD CONSTRAINT exam_classes_academic_year_key "
+                "UNIQUE (program_id, year, term, name, academic_year_start)"
+            ))
+        for item in constraints:
+            if set(item["column_names"]) == columns - {"academic_year_start"} and item["name"]:
+                name = connection.dialect.identifier_preparer.quote(item["name"])
+                connection.execute(text(f"ALTER TABLE exam_classes DROP CONSTRAINT {name}"))
     yield
 
 

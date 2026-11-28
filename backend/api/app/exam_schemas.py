@@ -22,6 +22,7 @@ class ExamClassIn(ExamClassDates):
     year: int = Field(gt=0, le=20)
     term: Literal[1, 2]
     name: str = Field(min_length=1, max_length=200)
+    academic_year_start: int | None = Field(default=None, ge=1900, le=9998)
 
     @field_validator("name")
     @classmethod
@@ -35,6 +36,10 @@ class ExamClassIn(ExamClassDates):
 class ExamClassSchedule(ExamClassDates):
     start_date: date
     end_date: date
+
+
+class ExamClassAcademicYear(BaseModel):
+    academic_year_start: int = Field(ge=1900, le=9998)
 
 
 class ExamPackIn(BaseModel):
