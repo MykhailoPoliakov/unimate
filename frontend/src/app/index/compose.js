@@ -1,7 +1,9 @@
 import AsyncStorage from "@react-native-async-storage/async-storage"
 import { Stack, useRouter } from "expo-router"
+import { useHeaderHeight } from "expo-router/react-navigation"
 import { useEffect, useState } from "react"
 import {
+  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -9,11 +11,7 @@ import {
   TextInput,
 } from "react-native"
 
-import {
-  DEFAULT_LINK_COLOR,
-  LINK_COLORS,
-  linksStorageKey,
-} from "@/components/button-modal"
+import { DEFAULT_LINK_COLOR, linksStorageKey } from "@/components/button-modal"
 import { ThemedText } from "@/components/themed-text"
 import { ThemedView } from "@/components/themed-view"
 import { useI18n } from "@/hooks/use-i18n"
@@ -26,15 +24,14 @@ import { GradientBackground } from "@/components/gradient-background"
 
 export default function LinkComposeScreen() {
   const theme = useTheme()
+  const headerHeight = useHeaderHeight()
   const { t } = useI18n()
   const router = useRouter()
   const { profile } = useProfile()
   const item = getLinkDraft()
   const [url, setUrl] = useState(item?.url ?? "")
   const [title, setTitle] = useState(item?.title ?? "")
-  const [description, setDescription] = useState(item?.description ?? "")
   const [icon, setIcon] = useState(item?.icon ?? null)
-  const [color, setColor] = useState(item?.color ?? DEFAULT_LINK_COLOR)
   const isEdit = !!item?.id
   const urlLooksValid = isValidHttpUrl(url)
   const normalized = urlLooksValid ? normalizeUrl(url) : ""
@@ -53,32 +50,38 @@ export default function LinkComposeScreen() {
         .catch(() => {})
     }, 700)
     return () => clearTimeout(timer)
-  }, [normalized, profile?.userId])
+  }, [normalized, profile?.userId, urlLooksValid])
 
   const handleSave = async () => {
     if (!canSave || !profile?.userId) return
     const link = {
+      ...item,
       id: item?.id ?? `local-${Date.now()}`,
       url: normalized,
       icon,
-      color,
+      color: item?.color ?? DEFAULT_LINK_COLOR,
       platform: "custom",
       title: title.trim(),
-      description: description.trim() || null,
+      description: item?.description ?? null,
       canManage: true,
     }
-    const stored = JSON.parse(
-      (await AsyncStorage.getItem(linksStorageKey(profile.userId))) ?? "[]",
-    )
-    const exists = stored.some((row) => row.id === link.id)
-    const next = exists
-      ? stored.map((row) => (row.id === link.id ? link : row))
-      : [...stored, link]
-    await AsyncStorage.setItem(
-      linksStorageKey(profile.userId),
-      JSON.stringify(next),
-    )
-    router.back()
+    try {
+      const stored = JSON.parse(
+        (await AsyncStorage.getItem(linksStorageKey(profile.userId))) ?? "[]",
+      )
+      const exists = stored.some((row) => row.id === link.id)
+      const next = exists
+        ? stored.map((row) => (row.id === link.id ? link : row))
+        : [...stored, link]
+      await AsyncStorage.setItem(
+        linksStorageKey(profile.userId),
+        JSON.stringify(next),
+      )
+      router.back()
+    } catch (error) {
+      console.error("Could not save link", error)
+      Alert.alert(t("couldNotSave"), t("tryAgain"))
+    }
   }
 
   return (
@@ -91,6 +94,7 @@ export default function LinkComposeScreen() {
             <Pressable
               onPress={handleSave}
               disabled={!canSave}
+              accessibilityRole="button"
               className="active:opacity-70"
               hitSlop={8}
               style={{ paddingHorizontal: 10 }}
@@ -109,11 +113,12 @@ export default function LinkComposeScreen() {
       <KeyboardAvoidingView
         className="flex-1"
         behavior={Platform.OS === "ios" ? "padding" : undefined}
+        style={{ paddingTop: headerHeight }}
       >
         <ScrollView
           className="flex-1"
           contentContainerClassName="px-four py-three gap-three pb-bottom-tab-gap"
-          contentInsetAdjustmentBehavior="automatic"
+          contentInsetAdjustmentBehavior="never"
           keyboardShouldPersistTaps="handled"
         >
           <TextInput
@@ -146,41 +151,6 @@ export default function LinkComposeScreen() {
               color: theme.text,
             }}
           />
-          <TextInput
-            value={description}
-            onChangeText={setDescription}
-            placeholder={t("socialDescription")}
-            placeholderTextColor={theme.textSecondary}
-            multiline
-            maxLength={500}
-            textAlignVertical="top"
-            className="rounded-three px-three py-three text-base font-medium min-h-[100px]"
-            style={{
-              backgroundColor: theme.backgroundElement,
-              color: theme.text,
-              textAlignVertical: "top",
-            }}
-          />
-          <ThemedText type="small" themeColor="textSecondary">
-            {t("buttonColor")}
-          </ThemedText>
-          <ThemedView className="flex-row flex-wrap gap-two bg-transparent">
-            {LINK_COLORS.map((value) => {
-              const selected = color === value
-              return (
-                <Pressable key={value} onPress={() => setColor(value)}>
-                  <ThemedView
-                    className="w-[36px] h-[36px] rounded-two"
-                    style={{
-                      backgroundColor: value,
-                      borderWidth: selected ? 3 : 1,
-                      borderColor: selected ? theme.primary : theme.border,
-                    }}
-                  />
-                </Pressable>
-              )
-            })}
-          </ThemedView>
         </ScrollView>
       </KeyboardAvoidingView>
     </ThemedView>

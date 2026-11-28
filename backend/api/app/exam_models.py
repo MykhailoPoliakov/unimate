@@ -21,6 +21,8 @@ class ExamClass(Base):
     year: Mapped[int]
     term: Mapped[int]
     name: Mapped[str] = mapped_column(String(200))
+    start_date: Mapped[date | None] = mapped_column(Date)
+    end_date: Mapped[date | None] = mapped_column(Date)
 
 
 class ExamPack(Base):

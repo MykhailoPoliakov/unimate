@@ -104,6 +104,82 @@ class ExamApiTests(unittest.TestCase):
         self.assertEqual(pack.status_code, 201, pack.text)
         return cls.json()["id"], pack.json()["id"]
 
+    def test_class_schedule_progress_and_legacy_clients(self):
+        today = datetime.now(timezone.utc).date()
+        def create(name, **dates):
+            return self.request("POST", "/exams/classes", self.moderator, json={
+                "program_id": self.program_id, "year": 1, "term": 1, "name": name, **dates,
+            })
+
+        old = create("A old client")
+        self.assertEqual(old.status_code, 201, old.text)
+        active = create("Z active", start_date=today.isoformat(), end_date=today.isoformat())
+        self.assertEqual(active.status_code, 201, active.text)
+        future = create("B future", start_date=(today + timedelta(days=1)).isoformat(),
+                        end_date=(today + timedelta(days=2)).isoformat())
+        self.assertEqual(future.status_code, 201, future.text)
+        self.assertEqual(create("Partial", start_date=today.isoformat()).status_code, 422)
+        self.assertEqual(create("Reversed", start_date=(today + timedelta(days=1)).isoformat(),
+                                end_date=today.isoformat()).status_code, 422)
+        cls_id = active.json()["id"]
+        with Session() as db:
+            published = ExamPack(class_id=cls_id, name="Published", published=True)
+            draft = ExamPack(class_id=cls_id, name="Draft", published=False)
+            db.add_all([published, draft])
+            db.flush()
+            questions = [ExamQuestion(pack_id=pack.id, prompt="Question", kind="true_false", difficulty="hard",
+                                      choices_json='["Yes", "No"]', correct_index=0, explanation="Yes")
+                         for pack in (published, published, draft)]
+            db.add_all(questions)
+            db.flush()
+            db.add_all([ExamPass(user_id=uuid.UUID(self.student), question_id=questions[0].id),
+                        ExamPass(user_id=uuid.UUID(self.student), question_id=questions[2].id),
+                        ExamPass(user_id=uuid.UUID(self.moderator), question_id=questions[1].id)])
+            db.commit()
+        classes = self.request("GET", "/exams/classes", self.student).json()
+        self.assertEqual([item["name"] for item in classes], ["Z active", "A old client", "B future"])
+        self.assertEqual((classes[0]["active"], classes[0]["passed"], classes[0]["total"]), (True, 1, 2))
+        self.assertEqual((classes[1]["active"], classes[1]["passed"], classes[1]["total"]), (False, 0, 0))
+        self.assertFalse(classes[2]["active"])
+        self.assertEqual(self.request("GET", f"/exams/classes/{future.json()['id']}/packs", self.student).status_code, 200)
+        schedule = {"start_date": (today - timedelta(days=2)).isoformat(), "end_date": (today - timedelta(days=1)).isoformat()}
+        self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/schedule", self.limited, json=schedule).status_code, 404)
+        self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/schedule", self.student, json=schedule).status_code, 403)
+        updated = self.request("PUT", f"/exams/classes/{cls_id}/schedule", self.moderator, json=schedule)
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertFalse(updated.json()["active"])
+        self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/schedule", self.moderator,
+                                      json={"start_date": today.isoformat(), "end_date": "bad"}).status_code, 422)
+        self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/schedule", self.moderator, json={}).status_code, 422)
+        with Session() as db:
+            db.get(ExamPack, published.id).published = False
+            db.commit()
+        item = next(item for item in self.request("GET", "/exams/classes", self.student).json() if item["id"] == cls_id)
+        self.assertEqual((item["passed"], item["total"]), (0, 0))
+
+    def test_selected_management_program_keeps_existing_permissions(self):
+        with Session() as db:
+            institution = db.scalar(select(Institution).where(Institution.slug == "campus"))
+            other = Program(institution_id=institution.id, slug="other", name="Other", duration_years=3)
+            db.add(other)
+            db.flush()
+            other_id = other.id
+            moderator = db.get(User, uuid.UUID(self.moderator))
+            moderator.moderator_scope = json.dumps({"institutions": ["campus"], "programs": ["it", "other"], "years": []})
+            db.commit()
+        programs = self.request("GET", "/exams/programs", self.moderator).json()
+        self.assertEqual({item["id"]: item["selected"] for item in programs},
+                         {self.program_id: True, other_id: False})
+        with Session() as db:
+            db.get(User, uuid.UUID(self.moderator)).program_id = other_id
+            db.commit()
+        programs = self.request("GET", "/exams/programs", self.moderator).json()
+        self.assertEqual({item["id"]: item["selected"] for item in programs},
+                         {self.program_id: False, other_id: True})
+        self.assertEqual(self.request("POST", "/exams/classes", self.limited, json={
+            "program_id": other_id, "year": 1, "term": 1, "name": "Unauthorized",
+        }).status_code, 404)
+
     def test_generation_review_progress_and_cascade(self):
         cls, pack = self.create_pack()
         self.assertEqual(self.request("GET", f"/exams/packs/{pack}/questions", self.student).status_code, 404)

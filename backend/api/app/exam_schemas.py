@@ -1,9 +1,23 @@
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
-class ExamClassIn(BaseModel):
+class ExamClassDates(BaseModel):
+    start_date: date | None = None
+    end_date: date | None = None
+
+    @model_validator(mode="after")
+    def validate_dates(self):
+        if (self.start_date is None) != (self.end_date is None):
+            raise ValueError("Both start and end dates are required")
+        if self.start_date is not None and self.end_date is not None and self.start_date > self.end_date:
+            raise ValueError("End date must be on or after start date")
+        return self
+
+
+class ExamClassIn(ExamClassDates):
     program_id: int = Field(gt=0)
     year: int = Field(gt=0, le=20)
     term: Literal[1, 2]
@@ -16,6 +30,11 @@ class ExamClassIn(BaseModel):
         if not value:
             raise ValueError("Name cannot be blank")
         return value
+
+
+class ExamClassSchedule(ExamClassDates):
+    start_date: date
+    end_date: date
 
 
 class ExamPackIn(BaseModel):

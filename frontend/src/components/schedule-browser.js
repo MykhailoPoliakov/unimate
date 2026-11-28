@@ -8,14 +8,13 @@ import {
   useRef,
   useState,
 } from "react"
-import { ActivityIndicator, BackHandler, Platform, View } from "react-native"
+import { ActivityIndicator, BackHandler, Platform, StatusBar, View } from "react-native"
 import { initialWindowMetrics } from "react-native-safe-area-context"
 import { WebView } from "react-native-webview"
 
 import { PressScale } from "@/components/motion"
 import { registerWebSessionCleaner } from "@/lib/reset-device"
 import { ThemedText } from "@/components/themed-text"
-import { Colors } from "@/constants/theme"
 import { useI18n } from "@/hooks/use-i18n"
 
 export function scheduleStorageKey(userId) {
@@ -76,6 +75,14 @@ const TOOLBAR_BUTTON_CONTENT_STYLE = {
   flex: 1,
   alignItems: "center",
   justifyContent: "center",
+}
+const SCHEDULE_COLORS = {
+  text: "#141618",
+  textSecondary: "#5C6168",
+  background: "#E4E1DB",
+  backgroundElement: "#F3F1EC",
+  primary: "#2A2E33",
+  border: "#C6C1B8",
 }
 
 const MOBILE_SAFARI =
@@ -552,7 +559,7 @@ true;
 `
 
 function ScheduleBrowserScreen({ userId, initialUrl, onClose }) {
-  const theme = Colors.dark
+  const theme = SCHEDULE_COLORS
   const { t } = useI18n()
   const webRef = useRef(null)
   const lastSaved = useRef(timetableUrl(initialUrl) ?? "")
@@ -949,6 +956,7 @@ function ScheduleBrowser({ visible, initialUrl, onClose, userId }) {
         opacity: visible ? 1 : 0,
       }}
     >
+      {visible ? <StatusBar barStyle="dark-content" /> : null}
       <ScheduleBrowserScreen
         key={`${userId ?? "schedule"}:${initialUrl}`}
         userId={userId}

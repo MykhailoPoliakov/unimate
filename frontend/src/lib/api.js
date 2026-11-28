@@ -108,6 +108,7 @@ export const examsApi = {
     api.get(manage ? "/exams/manage/classes" : "/exams/classes", userId),
   programs: (userId) => api.get("/exams/programs", userId),
   createClass: (userId, data) => api.post("/exams/classes", data, userId),
+  updateClassSchedule: (userId, id, data) => api.put(`/exams/classes/${id}/schedule`, data, userId),
   deleteClass: (userId, id) => api.delete(`/exams/classes/${id}`, userId),
   packs: (userId, id, manage = false) =>
     api.get(`/exams/classes/${id}/packs?manage=${manage}`, userId),

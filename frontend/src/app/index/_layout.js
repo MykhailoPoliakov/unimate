@@ -29,7 +29,15 @@ export default function HomeLayout() {
           headerShadowVisible: false,
         }}
       />
-      <Stack.Screen name="news/index" options={{ title: t("news"), headerBackTitle: t("home") }} />
+      <Stack.Screen
+        name="news/index"
+        options={{
+          title: t("news"),
+          headerBackTitle: t("home"),
+          headerTransparent: true,
+          headerStyle: { backgroundColor: "transparent" },
+        }}
+      />
       <Stack.Screen name="news/[id]" options={{ title: t("news"), headerBackTitle: t("news") }} />
       <Stack.Screen name="news/compose" options={{ title: t("news"), headerBackTitle: t("news") }} />
     </Stack>

@@ -28,6 +28,8 @@ async def lifespan(app: FastAPI):
             ExamClass.__table__, ExamPack.__table__, ExamQuestion.__table__, ExamPass.__table__,
             ExamStudyDay.__table__, ExamStreak.__table__, ExamGenerationLog.__table__,
         ])
+        connection.execute(text("ALTER TABLE exam_classes ADD COLUMN IF NOT EXISTS start_date DATE"))
+        connection.execute(text("ALTER TABLE exam_classes ADD COLUMN IF NOT EXISTS end_date DATE"))
     yield
 
 

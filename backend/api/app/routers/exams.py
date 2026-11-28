@@ -17,7 +17,7 @@ from app.db import get_db
 from app.deps import get_current_user, require_news_manager
 from app.exam_generation import extract_material, generate_questions
 from app.exam_models import ExamClass, ExamGenerationLog, ExamPack, ExamPass, ExamQuestion, ExamStreak, ExamStudyDay
-from app.exam_schemas import ExamAnswerIn, ExamClassIn, ExamGenerateIn, ExamPackIn, ExamQuestionIn, ExamQuestionReview
+from app.exam_schemas import ExamAnswerIn, ExamClassIn, ExamClassSchedule, ExamGenerateIn, ExamPackIn, ExamQuestionIn, ExamQuestionReview
 from app.exam_streak import current_streak, expire_program_streaks, expire_user_streak
 from app.models import Institution, Program, User
 
@@ -84,6 +84,12 @@ def pack_data(pack: ExamPack) -> dict:
             "sort_order": pack.sort_order, "published": pack.published}
 
 
+def class_data(cls: ExamClass, today) -> dict:
+    return {"id": cls.id, "program_id": cls.program_id, "year": cls.year, "term": cls.term,
+            "name": cls.name, "start_date": cls.start_date, "end_date": cls.end_date,
+            "active": bool(cls.start_date and cls.end_date and cls.start_date <= today <= cls.end_date)}
+
+
 def question_snapshot(db: Session, pack_id: int) -> list:
     return db.execute(select(
         ExamQuestion.id, ExamQuestion.prompt, ExamQuestion.kind, ExamQuestion.difficulty,
@@ -96,7 +102,8 @@ def question_snapshot(db: Session, pack_id: int) -> list:
 def management_programs(user: User = Depends(require_news_manager), db: Session = Depends(get_db)):
     programs = db.scalars(select(Program).join(Institution).order_by(Institution.name, Program.name)).all()
     return [{"id": program.id, "institution": program.institution.name, "name": program.name,
-             "duration_years": program.duration_years} for program in programs if can_manage(user, program)]
+             "duration_years": program.duration_years, "selected": program.id == user.program_id}
+            for program in programs if can_manage(user, program)]
 
 
 @router.get("/classes")
@@ -105,15 +112,29 @@ def list_classes(user: User = Depends(get_current_user), db: Session = Depends(g
         select(ExamClass).where(ExamClass.program_id == user.program_id)
         .order_by(ExamClass.year, ExamClass.term, ExamClass.name)
     ).all()
-    return [{"id": cls.id, "program_id": cls.program_id, "year": cls.year, "term": cls.term, "name": cls.name}
-            for cls in classes]
+    counts = db.execute(
+        select(ExamPack.class_id, func.count(ExamQuestion.id), func.count(ExamPass.question_id))
+        .join(ExamClass, ExamClass.id == ExamPack.class_id)
+        .join(ExamQuestion, ExamQuestion.pack_id == ExamPack.id)
+        .outerjoin(ExamPass, (ExamPass.question_id == ExamQuestion.id) & (ExamPass.user_id == user.id))
+        .where(ExamClass.program_id == user.program_id, ExamPack.published.is_(True))
+        .group_by(ExamPack.class_id)
+    ).all()
+    progress = {class_id: (total, passed) for class_id, total, passed in counts}
+    today = datetime.now(timezone.utc).date()
+    result = []
+    for cls in classes:
+        total, passed = progress.get(cls.id, (0, 0))
+        result.append({**class_data(cls, today), "total": total, "passed": passed})
+    return sorted(result, key=lambda item: not item["active"])
 
 
 @router.get("/manage/classes")
 def list_managed_classes(user: User = Depends(require_news_manager), db: Session = Depends(get_db)):
     classes = db.scalars(select(ExamClass).order_by(ExamClass.year, ExamClass.term, ExamClass.name)).all()
-    return [{"id": cls.id, "program_id": cls.program_id, "year": cls.year, "term": cls.term, "name": cls.name}
-            for cls in classes if can_manage(user, db.get(Program, cls.program_id))]
+    today = datetime.now(timezone.utc).date()
+    result = [class_data(cls, today) for cls in classes if can_manage(user, db.get(Program, cls.program_id))]
+    return sorted(result, key=lambda item: not item["active"])
 
 
 @router.post("/classes", status_code=201)
@@ -132,6 +153,16 @@ def create_class(data: ExamClassIn, user: User = Depends(require_news_manager), 
         raise HTTPException(409, "Class already exists") from error
     db.refresh(cls)
     return {"id": cls.id, **data.model_dump()}
+
+
+@router.put("/classes/{class_id}/schedule")
+def update_class_schedule(class_id: int, data: ExamClassSchedule,
+                          user: User = Depends(require_news_manager), db: Session = Depends(get_db)):
+    cls = managed_class(db, user, class_id)
+    cls.start_date = data.start_date
+    cls.end_date = data.end_date
+    db.commit()
+    return class_data(cls, datetime.now(timezone.utc).date())
 
 
 @router.delete("/classes/{class_id}", status_code=204)

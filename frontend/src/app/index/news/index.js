@@ -1,5 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useFocusEffect, usePathname, useRouter } from 'expo-router';
+import { Stack, useFocusEffect, usePathname, useRouter } from 'expo-router';
+import { useHeaderHeight } from 'expo-router/react-navigation';
 import { useCallback, useEffect, useRef } from 'react';
 import { Alert, RefreshControl, ScrollView } from 'react-native';
 import Animated from 'react-native-reanimated';
@@ -19,6 +20,7 @@ import { useTheme } from '@/hooks/use-theme';
 
 export default function NewsScreen() {
   const theme = useTheme();
+  const headerHeight = useHeaderHeight();
   const { t } = useI18n();
   const router = useRouter();
   const { profile, refreshUser } = useProfile();
@@ -99,8 +101,25 @@ export default function NewsScreen() {
 
   return (
     <ThemedView className="flex-1 bg-transparent">
+      <Stack.Screen
+        options={{
+          headerRight: () => canManageNews ? (
+            <PressScale
+              accessibilityRole="button"
+              accessibilityLabel={t('newPost')}
+              onPress={() => router.push('/news/compose')}
+              pressedScale={0.94}>
+              <ThemedView
+                type="backgroundSelected"
+                className="w-[40px] h-[40px] rounded-five items-center justify-center">
+                <Ionicons name="add" size={22} color={theme.primary} />
+              </ThemedView>
+            </PressScale>
+          ) : null,
+        }}
+      />
       <GradientBackground />
-      <SafeAreaView className="flex-1" edges={['top']}>
+      <SafeAreaView className="flex-1" edges={[]} style={{ paddingTop: headerHeight }}>
         <ScrollView
           className="flex-1"
           onLayout={(event) => {
@@ -113,7 +132,7 @@ export default function NewsScreen() {
           }}
           scrollEventThrottle={150}
           contentContainerClassName="px-four gap-two max-w-content self-center w-full"
-          contentContainerStyle={{ paddingBottom: BottomTabGap }}
+          contentContainerStyle={{ paddingTop: 16, paddingBottom: BottomTabGap }}
           alwaysBounceVertical
           refreshControl={
             <RefreshControl
@@ -123,20 +142,6 @@ export default function NewsScreen() {
               colors={[theme.primary]}
             />
           }>
-          <ThemedView
-            className="flex-row items-center justify-between bg-transparent pb-four"
-            style={{ paddingTop: 8 }}>
-            <ThemedText type="subtitle">{t('news')}</ThemedText>
-            {canManageNews ? (
-              <PressScale onPress={() => router.push('/news/compose')} pressedScale={0.94}>
-                <ThemedView
-                  type="backgroundSelected"
-                  className="w-[40px] h-[40px] rounded-five items-center justify-center">
-                  <Ionicons name="add" size={22} color={theme.primary} />
-                </ThemedView>
-              </PressScale>
-            ) : null}
-          </ThemedView>
           {posts.length === 0 ? (
             <ThemedView className="items-center py-six bg-transparent">
               <ThemedText themeColor="textSecondary" className="text-center">

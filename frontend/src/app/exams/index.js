@@ -1,7 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons"
 import * as DocumentPicker from "expo-document-picker"
 import { useFocusEffect } from "expo-router"
-import { useCallback, useState } from "react"
+import { useCallback, useRef, useState } from "react"
 import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, TextInput, View } from "react-native"
 import { SafeAreaView } from "react-native-safe-area-context"
 
@@ -16,40 +16,64 @@ const card = { backgroundColor: "#171a1d", borderColor: "#30343a", borderWidth: 
 const input = { color: "#f2f0ea", backgroundColor: "#22262a", borderRadius: 10, padding: 12, minHeight: 44 }
 const row = { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }
 
+function validDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false
+  const parsed = new Date(`${value}T00:00:00Z`)
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+}
+
 function Button({ title, onPress, disabled, danger }) {
   return (
-    <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button"
+    <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityState={{ disabled: !!disabled }}
       style={{ backgroundColor: danger ? "#66353c" : "#343b41", borderRadius: 12, padding: 12, opacity: disabled ? 0.5 : 1 }}>
       <ThemedText>{title}</ThemedText>
     </Pressable>
   )
 }
 
-function Field({ value, onChangeText, placeholder, secureTextEntry, keyboardType, multiline, editable = true }) {
+function Field({ value, onChangeText, placeholder, label, secureTextEntry, keyboardType, multiline, editable = true, maxLength }) {
   return <TextInput value={value} onChangeText={onChangeText} placeholder={placeholder}
     placeholderTextColor="#a5a9ae" secureTextEntry={secureTextEntry} keyboardType={keyboardType}
-    multiline={multiline} editable={editable} style={input} accessibilityLabel={placeholder} />
+    multiline={multiline} editable={editable} maxLength={maxLength} style={input} accessibilityLabel={label ?? placeholder} />
 }
 
-function confirmAction(message, action) {
+function Choice({ title, selected, onPress, disabled }) {
+  return (
+    <Pressable accessibilityRole="radio" accessibilityState={{ checked: selected, disabled: !!disabled }}
+      onPress={onPress} disabled={disabled}
+      style={{ backgroundColor: selected ? "#343f3b" : "#22262a", borderColor: selected ? "#4ecb8c" : "#30343a",
+        borderWidth: 1, borderRadius: 12, padding: 12, opacity: disabled ? 0.5 : 1 }}>
+      <ThemedText>{title}</ThemedText>
+    </Pressable>
+  )
+}
+
+function confirmAction(message, action, t) {
   if (Platform.OS === "web") {
     if (window.confirm(message)) action()
   } else {
     Alert.alert(message, undefined, [
-      { text: "Cancel", style: "cancel" },
-      { text: "Continue", style: "destructive", onPress: action },
+      { text: t("cancel"), style: "cancel" },
+      { text: t("examContinue"), style: "destructive", onPress: action },
     ])
   }
 }
 
 export default function ExamsScreen() {
-  const { t } = useI18n()
   const { profile } = useProfile()
+  return <ExamsContent key={JSON.stringify([profile?.userId, profile?.institution, profile?.program])} profile={profile} />
+}
+
+function ExamsContent({ profile }) {
+  const { t } = useI18n()
   const userId = profile?.userId
   const canManage = ["admin", "moderator"].includes(profile?.role)
   const [manage, setManage] = useState(false)
   const [classes, setClasses] = useState([])
   const [programs, setPrograms] = useState([])
+  const [classesLoading, setClassesLoading] = useState(false)
+  const [classesLoaded, setClassesLoaded] = useState(false)
+  const classesRequest = useRef(0)
   const [selectedClass, setSelectedClass] = useState(null)
   const [selectedPack, setSelectedPack] = useState(null)
   const [packs, setPacks] = useState([])
@@ -58,11 +82,14 @@ export default function ExamsScreen() {
   const [questionIndex, setQuestionIndex] = useState(0)
   const [answer, setAnswer] = useState(null)
   const [busy, setBusy] = useState(false)
+  const running = useRef(false)
   const [error, setError] = useState("")
-  const [programId, setProgramId] = useState(null)
   const [className, setClassName] = useState("")
-  const [year, setYear] = useState("1")
-  const [term, setTerm] = useState("1")
+  const [year, setYear] = useState(1)
+  const [term, setTerm] = useState(1)
+  const [startDate, setStartDate] = useState("")
+  const [endDate, setEndDate] = useState("")
+  const [showClassForm, setShowClassForm] = useState(false)
   const [packName, setPackName] = useState("")
   const [order, setOrder] = useState("1")
   const [password, setPassword] = useState("")
@@ -72,20 +99,35 @@ export default function ExamsScreen() {
 
   const loadClasses = useCallback(async () => {
     if (!userId) return
+    const request = ++classesRequest.current
+    setClassesLoading(true)
     setError("")
     try {
-      setClasses(await examsApi.classes(userId, manage))
-      if (manage) setPrograms(await examsApi.programs(userId))
+      const [nextClasses, nextPrograms] = await Promise.all([
+        examsApi.classes(userId, manage),
+        manage ? examsApi.programs(userId) : Promise.resolve([]),
+      ])
+      if (request !== classesRequest.current) return
+      setClasses(nextClasses)
+      setPrograms(nextPrograms)
+      setClassesLoaded(true)
     } catch (err) {
-      setError(err.message)
+      if (request !== classesRequest.current) return
+      setClassesLoaded(false)
+      setError(err.message ?? t("examError"))
+    } finally {
+      if (request === classesRequest.current) setClassesLoading(false)
     }
-  }, [userId, manage])
+  }, [userId, manage, t])
 
   useFocusEffect(useCallback(() => {
     if (!selectedClass) void loadClasses()
+    return () => { classesRequest.current += 1 }
   }, [loadClasses, selectedClass]))
 
   const run = async (action) => {
+    if (running.current) return
+    running.current = true
     setBusy(true)
     setError("")
     try {
@@ -93,6 +135,7 @@ export default function ExamsScreen() {
     } catch (err) {
       setError(err.message ?? t("examError"))
     } finally {
+      running.current = false
       setBusy(false)
     }
   }
@@ -102,6 +145,8 @@ export default function ExamsScreen() {
     setPacks(data)
     setSelectedClass(cls)
     setSelectedPack(null)
+    setStartDate(cls.start_date ?? "")
+    setEndDate(cls.end_date ?? "")
   })
 
   const openPack = (pack) => run(async () => {
@@ -143,10 +188,17 @@ export default function ExamsScreen() {
     setPassword("")
     setFiles([])
     await reloadQuestions()
-  }))
+  }), t)
 
   const selectedQuestion = questions[questionIndex]
   const complete = questions.length > 0 && questions.every((question) => question.passed)
+  const selectedProgram = programs.find((program) => program.selected)
+  const validDuration = Number.isInteger(selectedProgram?.duration_years) && selectedProgram.duration_years > 0
+  const yearCount = validDuration ? Math.min(selectedProgram.duration_years, 20) : 0
+  const visibleClasses = manage ? classes.filter((cls) => cls.program_id === selectedProgram?.id) : classes
+  const validSchedule = validDate(startDate) && validDate(endDate) && startDate <= endDate
+  const canCreateClass = !!selectedProgram && year >= 1 && year <= yearCount &&
+    (term === 1 || term === 2) && !!className.trim() && validSchedule
 
   return (
     <View style={{ flex: 1 }}>
@@ -155,48 +207,133 @@ export default function ExamsScreen() {
         <ScrollView contentContainerStyle={{ padding: 24, paddingBottom: BottomTabGap, gap: 16, width: "100%", maxWidth: 800, alignSelf: "center" }}>
           <View style={{ ...row, justifyContent: "space-between" }}>
             <ThemedText type="subtitle">{t("exams")}</ThemedText>
-            {canManage && !selectedClass && <Button title={t(manage ? "examStudy" : "examManage")} onPress={() => setManage(!manage)} />}
+            {canManage && !selectedClass && <Button title={t(manage ? "examStudy" : "examManage")} disabled={busy}
+              onPress={() => {
+                classesRequest.current += 1
+                setClassesLoaded(false)
+                setError("")
+                setShowClassForm(false)
+                setStartDate("")
+                setEndDate("")
+                setManage(!manage)
+              }} />}
           </View>
-          {(selectedClass || selectedPack) && <Button title={t("examBack")} onPress={() => {
+          {(selectedClass || selectedPack) && <Button title={t("examBack")} disabled={busy} onPress={() => {
             const goBack = () => {
               setError("")
               if (selectedPack) { setSelectedPack(null); setReviewDirty(false); void run(reloadPacks) }
-              else { setSelectedClass(null); void loadClasses() }
+              else setSelectedClass(null)
             }
-            if (reviewDirty) confirmAction(t("examDiscardChanges"), goBack)
+            if (reviewDirty) confirmAction(t("examDiscardChanges"), goBack, t)
             else goBack()
           }} />}
           {error ? <ThemedText style={{ color: "#ef8d99" }}>{error}</ThemedText> : null}
           {busy && <ActivityIndicator color="#f2f0ea" />}
 
           {!selectedClass && <>
-            <ThemedText type="small">{manage ? t("examAllPrograms") : t("examClasses")}</ThemedText>
-            {classes.length === 0 && <ThemedText>{t("examNoClasses")}</ThemedText>}
-            {classes.map((cls) => <Pressable key={cls.id} style={card} onPress={() => openClass(cls)}>
-              <ThemedText type="smallBold">{cls.name}</ThemedText>
-              <ThemedText type="small" themeColor="textSecondary">{t("examTerm", { year: cls.year, term: cls.term })}</ThemedText>
-              {manage && <ThemedText type="small">{programs.find((p) => p.id === cls.program_id)?.name}</ThemedText>}
-            </Pressable>)}
-            {manage && <View style={card}>
-              <ThemedText type="smallBold">{t("examAddClass")}</ThemedText>
-              <ThemedText type="small">{t("examSelectProgram")}</ThemedText>
-              <View style={row}>{programs.map((program) => <Button key={program.id}
-                title={`${program.id === programId ? "✓ " : ""}${program.institution} · ${program.name}`}
-                onPress={() => setProgramId(program.id)} />)}</View>
-              <Field value={className} onChangeText={setClassName} placeholder={t("examClassName")} />
-              <Field value={year} onChangeText={setYear} placeholder={t("examYear")} keyboardType="number-pad" />
-              <Field value={term} onChangeText={setTerm} placeholder={t("examTermLabel")} keyboardType="number-pad" />
-              <Button title={t("examCreate")} disabled={busy || !programId || !className.trim()} onPress={() => run(async () => {
-                await examsApi.createClass(userId, { program_id: programId, name: className, year: Number(year), term: Number(term) })
-                setClassName("")
-                await loadClasses()
-              })} />
-            </View>}
+            {classesLoading ? <View style={row}><ActivityIndicator color="#f2f0ea" /><ThemedText>{t("loading")}</ThemedText></View> : null}
+            {!classesLoading && !classesLoaded && error ? <Button title={t("retry")} onPress={() => void loadClasses()} /> : null}
+            {!classesLoading && classesLoaded && <>
+              {manage && <>
+                {selectedProgram
+                  ? <ThemedText type="smallBold">{selectedProgram.institution} · {selectedProgram.name}</ThemedText>
+                  : <ThemedText themeColor="textSecondary">{t("examSelectedProgramUnavailable")}</ThemedText>}
+              </>}
+              {(!manage || selectedProgram) && <>
+                <View style={{ ...row, justifyContent: "space-between" }}>
+                  <ThemedText type="smallBold">{t("examClasses")}</ThemedText>
+                  {manage && !showClassForm && <Button title={t("examAddClass")} disabled={busy}
+                    onPress={() => setShowClassForm(true)} />}
+                </View>
+                {manage && showClassForm && <View style={card}>
+                  <ThemedText type="smallBold">{t("examAddClass")}</ThemedText>
+                  <ThemedText type="small" themeColor="textSecondary">{selectedProgram.institution} · {selectedProgram.name}</ThemedText>
+                  <ThemedText type="small">{t("examClassName")}</ThemedText>
+                  <Field value={className} onChangeText={(value) => { setClassName(value); setError("") }}
+                    placeholder={t("examClassName")} maxLength={200} editable={!busy} />
+                  <ThemedText type="small">{t("examYear")}</ThemedText>
+                  {!validDuration ? <ThemedText style={{ color: "#ef8d99" }}>{t("examInvalidDuration")}</ThemedText> : null}
+                  <View style={row} accessibilityRole="radiogroup">
+                    {Array.from({ length: yearCount }, (_, index) => index + 1).map((value) =>
+                      <Choice key={value} title={t("yearLabel", { n: value })} selected={year === value}
+                        disabled={busy} onPress={() => { setYear(value); setError("") }} />)}
+                  </View>
+                  <ThemedText type="small">{t("examTermHeading")}</ThemedText>
+                  <View style={row} accessibilityRole="radiogroup">
+                    {[1, 2].map((value) => <Choice key={value} title={t("examTermChoice", { term: value })}
+                      selected={term === value} disabled={busy} onPress={() => { setTerm(value); setError("") }} />)}
+                  </View>
+                  <ThemedText type="small">{t("examStartDate")}</ThemedText>
+                  <Field value={startDate} onChangeText={setStartDate} label={t("examStartDate")} placeholder="YYYY-MM-DD" maxLength={10} editable={!busy} />
+                  <ThemedText type="small">{t("examEndDate")}</ThemedText>
+                  <Field value={endDate} onChangeText={setEndDate} label={t("examEndDate")} placeholder="YYYY-MM-DD" maxLength={10} editable={!busy} />
+                  <ThemedText type="small" themeColor="textSecondary">{t("examDateHelp")}</ThemedText>
+                  <View style={row}>
+                    <Button title={t("examCreate")} disabled={busy || !canCreateClass} onPress={() => run(async () => {
+                      try {
+                        await examsApi.createClass(userId, { program_id: selectedProgram.id, name: className.trim(), year, term,
+                          start_date: startDate, end_date: endDate })
+                      } catch (err) {
+                        if (err.status === 409) throw new Error(t("examDuplicateClass"))
+                        throw err
+                      }
+                      setClassName("")
+                      setStartDate("")
+                      setEndDate("")
+                      setShowClassForm(false)
+                      setError("")
+                      await loadClasses()
+                    })} />
+                    <Button title={t("cancel")} disabled={busy} onPress={() => {
+                      setClassName("")
+                      setStartDate("")
+                      setEndDate("")
+                      setShowClassForm(false)
+                      setError("")
+                    }} />
+                  </View>
+                </View>}
+                {visibleClasses.length === 0 && <ThemedText themeColor="textSecondary">{t("examNoClasses")}</ThemedText>}
+                {visibleClasses.map((cls) => <Pressable key={cls.id} style={card} disabled={busy}
+                  accessibilityRole="button" onPress={() => openClass(cls)}>
+                  <View style={{ ...row, justifyContent: "space-between" }}>
+                    <ThemedText type="smallBold">{cls.name}</ThemedText>
+                    <Ionicons name="chevron-forward" size={20} color="#a5a9ae" />
+                  </View>
+                  <ThemedText type="small" themeColor="textSecondary">{t("examTerm", { year: cls.year, term: cls.term })}</ThemedText>
+                  <ThemedText type="small" themeColor="textSecondary">{t(cls.active ? "examActive" : "examInactive")}</ThemedText>
+                  {cls.start_date && cls.end_date && <ThemedText type="small" themeColor="textSecondary">
+                    {cls.start_date} – {cls.end_date} (UTC)
+                  </ThemedText>}
+                  {!manage && <>
+                    <ThemedText type="small" themeColor="textSecondary">{t("examProgress", { passed: cls.passed, total: cls.total })}</ThemedText>
+                    <View accessibilityRole="progressbar" accessibilityLabel={t("examProgress", { passed: cls.passed, total: cls.total })}
+                      accessibilityValue={{ min: 0, max: cls.total || 1, now: cls.passed }}
+                      style={{ height: 6, backgroundColor: "#34383c", borderRadius: 3 }}>
+                      <View style={{ height: 6, width: `${cls.total ? (100 * cls.passed) / cls.total : 0}%`, backgroundColor: "#4ecb8c", borderRadius: 3 }} />
+                    </View>
+                  </>}
+                </Pressable>)}
+              </>}
+            </>}
           </>}
 
           {selectedClass && !selectedPack && <>
             <ThemedText type="subtitle">{selectedClass.name}</ThemedText>
             <ThemedText type="small">{t("examTerm", { year: selectedClass.year, term: selectedClass.term })}</ThemedText>
+            {manage && <View style={card}>
+              <ThemedText type="smallBold">{t("examSchedule")}</ThemedText>
+              <ThemedText type="small">{t("examStartDate")}</ThemedText>
+              <Field value={startDate} onChangeText={setStartDate} label={t("examStartDate")} placeholder="YYYY-MM-DD" maxLength={10} editable={!busy} />
+              <ThemedText type="small">{t("examEndDate")}</ThemedText>
+              <Field value={endDate} onChangeText={setEndDate} label={t("examEndDate")} placeholder="YYYY-MM-DD" maxLength={10} editable={!busy} />
+              <ThemedText type="small" themeColor="textSecondary">{t("examDateHelp")}</ThemedText>
+              <Button title={t("examSaveSchedule")} disabled={busy || !validSchedule ||
+                (startDate === selectedClass.start_date && endDate === selectedClass.end_date)} onPress={() => run(async () => {
+                  const updated = await examsApi.updateClassSchedule(userId, selectedClass.id, { start_date: startDate, end_date: endDate })
+                  setSelectedClass(updated)
+                })} />
+            </View>}
             {packs.length === 0 && <ThemedText>{t("examNoPacks")}</ThemedText>}
             {packs.map((pack) => <Pressable key={pack.id} style={card} onPress={() => openPack(pack)}>
               <ThemedText type="smallBold">{pack.name}</ThemedText>
@@ -216,11 +353,13 @@ export default function ExamsScreen() {
                 setPackName("")
                 await reloadPacks()
               })} />
-              <Button danger title={t("delete")} onPress={() => confirmAction(t("examDeleteClass"), () => run(async () => {
+            </View>}
+            {manage && <View style={card}>
+              <ThemedText type="small" themeColor="textSecondary">{t("examDeleteClass")}</ThemedText>
+              <Button danger title={t("examDeleteClassButton")} disabled={busy} onPress={() => confirmAction(t("examDeleteClass"), () => run(async () => {
                 await examsApi.deleteClass(userId, selectedClass.id)
                 setSelectedClass(null)
-                await loadClasses()
-              }))} />
+              }), t)} />
             </View>}
           </>}
 
@@ -272,7 +411,7 @@ export default function ExamsScreen() {
               await examsApi.deletePack(userId, selectedPack.id)
               setSelectedPack(null)
               await reloadPacks()
-            }))} />
+            }), t)} />
           </>}
 
           {selectedPack && !manage && <>
