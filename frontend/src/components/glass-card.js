@@ -167,6 +167,7 @@ export function GlassButton({
         disabled={disabled}
         accessibilityRole={accessibilityRole}
         accessibilityState={{ disabled, ...accessibilityState }}
+        aria-checked={accessibilityState?.checked}
         className="active:opacity-70"
         style={{
           paddingHorizontal: 16,

@@ -436,6 +436,10 @@ class ExamApiTests(unittest.TestCase):
         self.assertFalse(payload["store"])
         self.assertEqual(payload["input"][-1], {"type": "text", "text": "Example"})
         self.assertEqual(payload["response_format"]["mime_type"], "application/json")
+        prompt = payload["input"][0]["text"]
+        self.assertIn("```python\nprint(1 + 1)\n```", prompt)
+        self.assertIn("`x += 1`", prompt)
+        self.assertIn("Do not add Markdown formatting to accepted_answers", prompt)
         self.assertEqual(payload["generation_config"]["max_output_tokens"], 32768)
         self.assertEqual(result["usage"]["total_input_tokens"], 2)
 
@@ -445,8 +449,8 @@ class ExamApiTests(unittest.TestCase):
         writer.add_blank_page(width=100, height=100)
         pdf = io.BytesIO()
         writer.write(pdf)
-        questions = [{"prompt": "Is it true?", "kind": "true_false", "difficulty": "hard",
-                      "choices": ["True", "False"], "correct_index": 0, "explanation": "Yes."}]
+        questions = [{"prompt": "Is this valid?\n```python\nprint(1)\n```", "kind": "true_false", "difficulty": "hard",
+                      "choices": ["True", "False"], "correct_index": 0, "explanation": "Yes, `print` is valid."}]
         response = io.BytesIO(json.dumps(gemini_response(questions, {
             "total_input_tokens": 10, "total_output_tokens": 5, "total_thought_tokens": 2, "total_tokens": 17,
         })).encode())
@@ -459,7 +463,9 @@ class ExamApiTests(unittest.TestCase):
         self.assertEqual(payload["input"][1]["mime_type"], "application/pdf")
         self.assertEqual(base64.b64decode(payload["input"][1]["data"]), pdf.getvalue())
         with Session() as db:
-            self.assertEqual(db.scalar(select(ExamQuestion)).prompt, "Is it true?")
+            question = db.scalar(select(ExamQuestion))
+            self.assertEqual(question.prompt, questions[0]["prompt"])
+            self.assertEqual(question.explanation, questions[0]["explanation"])
             log = db.scalar(select(ExamGenerationLog))
             self.assertEqual((log.model, log.input_tokens, log.output_tokens, log.reasoning_tokens, log.total_tokens),
                              ("gemini-4-hydrogen", 10, 5, 2, 17))
@@ -481,6 +487,32 @@ class ExamApiTests(unittest.TestCase):
             self.assertEqual(db.scalar(select(ExamQuestion)).prompt, "Existing")
             log = db.scalar(select(ExamGenerationLog))
             self.assertEqual((log.status, log.input_tokens), ("failed", 3))
+
+    def test_invalid_generation_reports_safe_reason_and_preserves_draft(self):
+        _, pack = self.create_pack()
+        with Session() as db:
+            db.add(ExamQuestion(pack_id=pack, prompt="Existing", kind="true_false", difficulty="hard",
+                                choices_json='["Yes", "No"]', correct_index=0, explanation="Yes"))
+            db.commit()
+        data = {"password": "test-password", "total": "1", "kinds": "short_answer"}
+        files = [("files", ("week.txt", b"private lesson", "text/plain"))]
+        question = {"prompt": "private question", "kind": "short_answer", "difficulty": "hard",
+                    "accepted_answers": ["Java", "java"], "explanation": "private explanation"}
+        cases = [
+            (gemini_response([]), "returned 0 questions; 1 were requested"),
+            (gemini_response([question]), "Accepted answers must be distinct"),
+            (gemini_response([{**question, "kind": "private kind"}]), "invalid question 1 (kind)"),
+            ({"status": "completed", "steps": []}, "invalid question response"),
+        ]
+        for result, expected in cases:
+            with self.subTest(expected=expected), patch.object(exams, "generate_questions", return_value=result):
+                response = self.request("POST", f"/exams/packs/{pack}/generate", self.moderator,
+                                        data=data, files=files)
+                self.assertEqual(response.status_code, 502)
+                self.assertIn(expected, response.json()["detail"])
+                self.assertNotIn("private", response.json()["detail"])
+        with Session() as db:
+            self.assertEqual(db.scalar(select(ExamQuestion)).prompt, "Existing")
 
     def test_gemini_http_failure_preserves_draft(self):
         _, pack = self.create_pack()

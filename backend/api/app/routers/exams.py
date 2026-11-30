@@ -378,9 +378,11 @@ async def generate_pack(
         if any(value is not None and (type(value) is not int or value < 0 or value > 2_147_483_647) for value in values):
             raise HTTPException(502, "Gemini returned invalid usage information")
         log.input_tokens, log.output_tokens, log.reasoning_tokens, log.total_tokens = values
+        if result.get("status") != "completed":
+            raise HTTPException(502, "Gemini generation did not complete; please retry")
         try:
-            if result["status"] != "completed" or not isinstance(result["steps"], list):
-                raise ValueError("Interaction was not completed")
+            if not isinstance(result["steps"], list):
+                raise ValueError("Expected steps")
             outputs = [part["text"] for step in result["steps"] if step["type"] == "model_output"
                        for part in step["content"] if part["type"] == "text"]
             if not outputs or any(not isinstance(text, str) for text in outputs):
@@ -388,11 +390,32 @@ async def generate_pack(
             generated = json.loads("".join(outputs))["questions"]
             if not isinstance(generated, list):
                 raise ValueError("Expected an array")
-            if len(generated) != expected_total:
-                raise ValueError("Wrong question count")
-            questions = [ExamQuestionIn.model_validate(item) for item in generated]
-        except (KeyError, IndexError, TypeError, ValueError, ValidationError) as error:
-            raise HTTPException(502, "Gemini returned invalid or incomplete questions; please retry") from error
+        except (KeyError, IndexError, TypeError, ValueError) as error:
+            raise HTTPException(502, "Gemini returned an invalid question response; please retry") from error
+        if len(generated) != expected_total:
+            raise HTTPException(502, f"Gemini returned {len(generated)} questions; {expected_total} were requested")
+        questions = []
+        for index, item in enumerate(generated, 1):
+            try:
+                questions.append(ExamQuestionIn.model_validate(item))
+            except ValidationError as error:
+                details = error.errors(include_input=False, include_url=False)[0]
+                field = details["loc"][0] if details["loc"] else None
+                field_label = f" ({field})" if field in ExamQuestionIn.model_fields else ""
+                reason = str(details.get("ctx", {}).get("error", ""))
+                if reason in {
+                    "Question, explanation and choices must not be blank",
+                    "Choices must be distinct",
+                    "Typed-answer questions have no choices",
+                    "Provide at least one accepted answer",
+                    "Accepted answers must be distinct",
+                    "Questions need between two and six choices",
+                    "Select-all questions need three or more choices with a valid set of correct ones",
+                    "Correct answer must refer to a choice",
+                    "True/false questions must have two choices",
+                }:
+                    field_label = f" ({reason})"
+                raise HTTPException(502, f"Gemini returned invalid question {index}{field_label}; please retry") from error
         if auto:
             if any(question.kind not in auto["kinds"] for question in questions):
                 raise HTTPException(502, "Gemini used a question type that was not selected; please retry")

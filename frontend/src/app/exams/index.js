@@ -1,9 +1,11 @@
 import Ionicons from "@expo/vector-icons/Ionicons"
 import * as DocumentPicker from "expo-document-picker"
 import { useFocusEffect } from "expo-router"
+import { common, createLowlight } from "lowlight"
 import { useCallback, useRef, useState } from "react"
-import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, TextInput, View } from "react-native"
+import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native"
 import { GestureHandlerRootView } from "react-native-gesture-handler"
+import Markdown, { MarkdownIt } from "react-native-markdown-display"
 import { SafeAreaView } from "react-native-safe-area-context"
 import { SvgXml } from "react-native-svg"
 
@@ -11,7 +13,7 @@ import { GlassButton, GlassCard, GlassCircleButton } from "@/components/glass-ca
 import { GradientBackground } from "@/components/gradient-background"
 import { SortableSection } from "@/components/sortable-section"
 import { ThemedText } from "@/components/themed-text"
-import { BottomTabGap } from "@/constants/theme"
+import { BottomTabGap, Fonts } from "@/constants/theme"
 import { useI18n } from "@/hooks/use-i18n"
 import { useProfile } from "@/hooks/use-profile"
 import { useTheme } from "@/hooks/use-theme"
@@ -24,29 +26,80 @@ const KIND_LABELS = {
   true_false: "examKindTrueFalse", short_answer: "examKindTyped",
 }
 const row = { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }
+const examMarkdown = MarkdownIt({ breaks: true }).disable(["link", "image"])
+const codeHighlighter = createLowlight(common)
+const tokenColors = {
+  "hljs-keyword": "#C792EA",
+  "hljs-selector-tag": "#C792EA",
+  "hljs-string": "#C3E88D",
+  "hljs-regexp": "#C3E88D",
+  "hljs-number": "#F78C6C",
+  "hljs-literal": "#F78C6C",
+  "hljs-comment": "#A6B1B8",
+  "hljs-title": "#82AAFF",
+  "hljs-built_in": "#82AAFF",
+  "hljs-type": "#FFCB6B",
+  "hljs-attr": "#FFCB6B",
+  "hljs-attribute": "#FFCB6B",
+  "hljs-meta": "#89DDFF",
+  "hljs-operator": "#89DDFF",
+}
+
+function renderCodeTokens(nodes) {
+  return nodes.map((node, index) => {
+    if (node.type === "text") return node.value
+    const color = node.properties.className?.map((name) => tokenColors[name]).find(Boolean)
+    return <Text key={index} style={color ? { color } : undefined}>{renderCodeTokens(node.children)}</Text>
+  })
+}
+
+function ExamText({ children, color, bold = false }) {
+  const theme = useTheme()
+  const codeStyle = { color: theme.text, backgroundColor: theme.backgroundSelected,
+    fontFamily: Fonts.mono, fontSize: 13, borderRadius: 8 }
+  const codeBlock = (node) => {
+    const code = node.content.replace(/\n$/, "")
+    const language = (node.sourceInfo ?? "").trim().split(/\s+/)[0].toLowerCase()
+    const content = codeHighlighter.registered(language)
+      ? renderCodeTokens(codeHighlighter.highlight(language, code).children) : code
+    return <ScrollView key={node.key} horizontal nestedScrollEnabled
+      style={{ backgroundColor: theme.backgroundSelected, borderRadius: 8 }}
+      contentContainerStyle={{ padding: 10 }}>
+      <ThemedText style={{ fontFamily: Fonts.mono, fontSize: 13 }}>{content}</ThemedText>
+    </ScrollView>
+  }
+  return <Markdown markdownit={examMarkdown} rules={{ fence: codeBlock, code_block: codeBlock }} style={{
+    body: { color: color ?? theme.text, fontSize: 14, fontWeight: bold ? "700" : "500" },
+    paragraph: { marginTop: 0, marginBottom: 4 },
+    code_inline: { ...codeStyle, borderWidth: 0, padding: 2 },
+    blockquote: { backgroundColor: theme.backgroundSelected, borderColor: theme.glassBorder },
+    table: { borderColor: theme.border }, tr: { borderColor: theme.border },
+  }}>{children}</Markdown>
+}
 
 function currentAcademicYear() {
   const now = new Date()
   return now.getUTCFullYear() - (now.getUTCMonth() < 8 ? 1 : 0)
 }
 
-function Button({ title, onPress, disabled, danger, primary, alignStart }) {
+function Button({ title, onPress, disabled, danger, primary, success, alignStart }) {
   const theme = useTheme()
+  const color = danger ? theme.error : success ? theme.success : primary ? theme.primary : undefined
   return (
-    <GlassButton onPress={onPress} disabled={disabled}
-      tint={danger ? theme.error : primary ? theme.primary : undefined}>
-      <ThemedText type="smallBold" style={{ color: danger ? theme.error : primary ? theme.primary : theme.text,
+    <GlassButton onPress={onPress} disabled={disabled} tint={color}>
+      <ThemedText type="smallBold" style={{ color: color ?? theme.text,
         textAlign: alignStart ? "left" : "center" }}>{title}</ThemedText>
     </GlassButton>
   )
 }
 
-function Field({ value, onChangeText, placeholder, label, secureTextEntry, keyboardType, multiline, editable = true, maxLength }) {
+function Field({ value, onChangeText, placeholder, label, secureTextEntry, keyboardType, multiline, editable = true, maxLength, statusColor, code = false }) {
   const theme = useTheme()
   return <TextInput value={value} onChangeText={onChangeText} placeholder={placeholder}
     placeholderTextColor={theme.textSecondary} secureTextEntry={secureTextEntry} keyboardType={keyboardType}
     multiline={multiline} editable={editable} maxLength={maxLength} accessibilityLabel={label ?? placeholder}
-    style={{ color: theme.text, backgroundColor: theme.glass, borderWidth: 1, borderColor: theme.glassBorder, borderRadius: 16, padding: 16, minHeight: 48 }} />
+    autoCapitalize={code ? "none" : undefined} autoCorrect={code ? false : undefined}
+    style={{ color: theme.text, backgroundColor: theme.glass, borderWidth: 1, borderColor: statusColor ?? theme.glassBorder, borderRadius: 16, padding: 16, minHeight: 48, ...(code ? { fontFamily: Fonts.mono } : {}) }} />
 }
 
 function Choice({ title, selected, onPress, disabled }) {
@@ -57,6 +110,26 @@ function Choice({ title, selected, onPress, disabled }) {
       <ThemedText type="smallBold" style={{ color: selected ? theme.primary : theme.text }}>{title}</ThemedText>
     </GlassButton>
   )
+}
+
+function StudyChoice({ title, selected, result, reviewed, multiple, disabled, onPress, t }) {
+  const theme = useTheme()
+  const color = result === "correct" ? theme.success : result === "incorrect" ? theme.error : selected ? theme.primary : undefined
+  const status = result === "correct" ? t("examCorrectAnswer") : result === "incorrect" ? t("examWrongAnswer") : null
+  return <GlassButton accessibilityRole={multiple ? "checkbox" : "radio"}
+    accessibilityState={{ checked: selected }} onPress={onPress} disabled={disabled} tint={color}
+    style={reviewed ? { opacity: 1 } : undefined}>
+    <View style={{ flexDirection: "row", gap: 10, alignItems: "flex-start" }}>
+      <Ionicons name={result === "correct" ? "checkmark-circle" : result === "incorrect" ? "close-circle"
+        : selected ? "radio-button-on" : "radio-button-off"} size={20} color={color ?? theme.textSecondary} />
+      <View style={{ flex: 1, gap: 4 }}>
+        <ExamText bold>{title}</ExamText>
+        {(status || (reviewed && selected)) && <ThemedText type="small" style={{ color: color ?? theme.text }}>
+          {selected ? `${t("examYourAnswer")}${status ? " · " : ""}` : ""}{status}
+        </ThemedText>}
+      </View>
+    </View>
+  </GlassButton>
 }
 
 function Diagram({ xml }) {
@@ -113,6 +186,7 @@ function ExamsContent({ profile }) {
   const [reviewDirty, setReviewDirty] = useState(false)
   const [questionIndex, setQuestionIndex] = useState(0)
   const [answer, setAnswer] = useState(null)
+  const [showAnswer, setShowAnswer] = useState(false)
   const [busy, setBusy] = useState(false)
   const running = useRef(false)
   const [error, setError] = useState("")
@@ -214,6 +288,7 @@ function ExamsContent({ profile }) {
   }
   const resetAnswer = () => {
     setAnswer(null)
+    setShowAnswer(false)
     setPicked([])
     setTyped("")
   }
@@ -275,7 +350,7 @@ function ExamsContent({ profile }) {
   }
   const submitAnswer = (body) => run(async () => {
     const result = await examsApi.answer(userId, questions[questionIndex].id, body)
-    setAnswer(result)
+    setAnswer({ ...result, submitted: body })
     if (result.correct) {
       setQuestions((current) => current.map((item, index) => index === questionIndex ? { ...item, passed: true } : item))
     }
@@ -524,6 +599,7 @@ function ExamsContent({ profile }) {
             </GlassCard>}
             <ThemedText type="smallBold">{t("examReview")}</ThemedText>
             {!selectedPack.published && <ThemedText type="small">{t("examReviewHint")}</ThemedText>}
+            {!selectedPack.published && <ThemedText type="small" themeColor="textSecondary">{t("examFormattingHint")}</ThemedText>}
             {questions.length === 0 && <ThemedText>{t("examNoQuestions")}</ThemedText>}
             {questions.map((question, index) => <GlassCard style={card} key={question.id ?? question._key}>
               <ThemedText type="small" themeColor="textSecondary">{index + 1} · {t(KIND_LABELS[question.kind] ?? "examKindSingle")}</ThemedText>
@@ -587,29 +663,43 @@ function ExamsContent({ profile }) {
             </GlassCard>}
             {!selectedQuestion ? <ThemedText>{t("examNoQuestions")}</ThemedText> : <GlassCard style={card}>
               <ThemedText type="small" themeColor="textSecondary">{questionIndex + 1} / {questions.length} · {selectedQuestion.difficulty}</ThemedText>
-              <ThemedText type="smallBold">{selectedQuestion.prompt}</ThemedText>
+              <ExamText bold>{selectedQuestion.prompt}</ExamText>
               <Diagram xml={selectedQuestion.diagram_svg} />
               {selectedQuestion.kind === "short_answer" ? <>
-                <Field value={typed} onChangeText={setTyped} placeholder={t("examTypeAnswer")} editable={!busy && !answer}
-                  maxLength={500} />
+                <Field code value={typed} onChangeText={setTyped} placeholder={t("examTypeAnswer")} editable={!busy && !answer}
+                  statusColor={answer ? (answer.correct ? theme.success : theme.error) : undefined} maxLength={500} />
                 <Button primary title={t("examCheck")} disabled={busy || !!answer || !typed.trim()}
                   onPress={() => submitAnswer({ text: typed })} />
               </> : selectedQuestion.kind === "multi_select" ? <>
                 <ThemedText type="small" themeColor="textSecondary">{t("examSelectAll")}</ThemedText>
-                {selectedQuestion.choices.map((choice, index) => <Choice key={index} title={choice} selected={picked.includes(index)}
-                  disabled={busy || !!answer}
-                  onPress={() => setPicked((current) => current.includes(index) ? current.filter((value) => value !== index) : [...current, index])} />)}
+                {selectedQuestion.choices.map((choice, index) => {
+                  const selected = answer ? answer.submitted.choice_indexes.includes(index) : picked.includes(index)
+                  const result = answer?.correct && selected ? "correct" : null
+                  return <StudyChoice key={index} title={choice} selected={selected} result={result} reviewed={!!answer} multiple t={t}
+                    disabled={busy || !!answer}
+                    onPress={() => setPicked((current) => current.includes(index) ? current.filter((value) => value !== index) : [...current, index])} />
+                })}
                 <Button primary title={t("examCheck")} disabled={busy || !!answer || picked.length === 0}
                   onPress={() => submitAnswer({ choice_indexes: picked })} />
-              </> : selectedQuestion.choices.map((choice, index) =>
-                <Button key={index} title={choice} alignStart disabled={busy || !!answer} onPress={() => submitAnswer({ choice_index: index })} />)}
+              </> : selectedQuestion.choices.map((choice, index) => {
+                const selected = answer?.submitted.choice_index === index
+                const result = answer && selected ? (answer.correct ? "correct" : "incorrect") : null
+                return <StudyChoice key={index} title={choice} selected={selected} result={result} reviewed={!!answer} t={t}
+                  disabled={busy || !!answer} onPress={() => submitAnswer({ choice_index: index })} />
+              })}
               {answer && <>
                 <ThemedText style={{ color: answer.correct ? theme.success : theme.error }}>
                   {t(answer.correct ? "examCorrect" : "examIncorrect")}
                 </ThemedText>
-                {!answer.correct && selectedQuestion.kind === "short_answer" && answer.accepted_answers?.length > 0 &&
-                  <ThemedText type="small">{t("examAcceptedAnswers")}: {answer.accepted_answers.join(", ")}</ThemedText>}
-                <ThemedText>{answer.explanation}</ThemedText>
+                {!answer.correct && !showAnswer && <Button title={t("examShowAnswer")} onPress={() => setShowAnswer(true)} />}
+                {!answer.correct && showAnswer && <>
+                  <ThemedText type="smallBold">{t("examCorrectAnswer")}</ThemedText>
+                  {(selectedQuestion.kind === "short_answer" ? answer.accepted_answers
+                    : selectedQuestion.kind === "multi_select" ? answer.correct_indexes.map((index) => selectedQuestion.choices[index])
+                      : [selectedQuestion.choices[answer.correct_index]]).map((text, index) =>
+                    <ExamText key={index}>{text}</ExamText>)}
+                </>}
+                {(answer.correct || showAnswer) && <ExamText>{answer.explanation}</ExamText>}
                 <Button primary title={t(answer.correct ? "examContinue" : "examTryAgain")} onPress={() => {
                   if (answer.correct && questionIndex < questions.length - 1) setQuestionIndex(questionIndex + 1)
                   resetAnswer()
@@ -618,6 +708,7 @@ function ExamsContent({ profile }) {
               <View style={row}>
                 {questions.map((question, index) => <Button key={question.id}
                   title={`${question.passed ? "✓" : ""}${index + 1}`}
+                  disabled={busy} success={question.passed}
                   onPress={() => { setQuestionIndex(index); resetAnswer() }} />)}
               </View>
             </GlassCard>}
