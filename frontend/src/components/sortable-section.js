@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
@@ -18,48 +18,32 @@ function moveItem(items, from, to) {
   return next;
 }
 
-export function SortableSection({ items, onReorder, onHold, renderItem, enabled }) {
+export function SortableSection({ items, onReorder, onHold, renderItem, enabled, rowBackgroundColor, animateOnMount = true }) {
   const itemsRef = useRef(items);
   itemsRef.current = items;
   const dragY = useSharedValue(0);
-  const [lifted, setLifted] = useState(null);
   const origins = useSharedValue({});
-  const overlayStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: dragY.value }],
-  }));
 
   const handleHold = useCallback(
     (index) => {
       dragY.value = 0;
-      setLifted(null);
       const item = itemsRef.current[index];
       if (item) onHold?.(item);
     },
     [dragY, onHold]
   );
 
-  const handleLift = useCallback(
-    (index, top) => {
-      dragY.value = 0;
-      setLifted({ index, y: top });
-    },
-    [dragY]
-  );
-
   const handleRelease = useCallback(
-    (from, translationY, didDrag) => {
+    (itemId, translationY, didDrag) => {
       const list = itemsRef.current;
+      const from = list.findIndex((item) => item.id === itemId);
       const item = list[from];
       const pitch = (origins.value[item?.id] ?? 96) + GAP;
       const to = Math.max(0, Math.min(list.length - 1, from + Math.round(translationY / pitch)));
-      dragY.value = 0;
-      setLifted(null);
       if (didDrag && item && from !== to) onReorder(moveItem(list, from, to));
     },
-    [dragY, onReorder, origins]
+    [onReorder, origins]
   );
-
-  const liftedItem = lifted ? items[lifted.index] : null;
 
   return (
     <View>
@@ -68,40 +52,32 @@ export function SortableSection({ items, onReorder, onHold, renderItem, enabled 
           key={item.id}
           index={index}
           itemId={item.id}
-          hidden={lifted?.index === index}
           origins={origins}
           dragY={dragY}
+          rowBackgroundColor={rowBackgroundColor}
+          animateOnMount={animateOnMount}
           enabled={enabled}
+          hasHoldAction={!!onHold}
           onHold={handleHold}
-          onLift={handleLift}
           onRelease={handleRelease}>
           {renderItem(item, index)}
         </SortableRow>
       ))}
-      {liftedItem ? (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            { position: 'absolute', left: 0, right: 0, top: lifted.y, zIndex: 30 },
-            overlayStyle,
-          ]}>
-          {renderItem(liftedItem, lifted.index)}
-        </Animated.View>
-      ) : null}
     </View>
   );
 }
 
-function SortableRow({ index, itemId, hidden, origins, dragY, enabled, onHold, onLift, onRelease, children }) {
-  const y = useSharedValue(0);
+function SortableRow({ index, itemId, origins, dragY, rowBackgroundColor, animateOnMount, enabled, hasHoldAction, onHold, onRelease, children }) {
   const dragging = useSharedValue(false);
   const menuShown = useSharedValue(false);
+  const dragStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: dragging.value ? dragY.value : 0 }],
+    zIndex: dragging.value ? 30 : 0,
+  }));
   const indexRef = useRef(index);
   indexRef.current = index;
   const onHoldRef = useRef(onHold);
   onHoldRef.current = onHold;
-  const onLiftRef = useRef(onLift);
-  onLiftRef.current = onLift;
   const onReleaseRef = useRef(onRelease);
   onReleaseRef.current = onRelease;
   const menuTimer = useRef(null);
@@ -112,18 +88,15 @@ function SortableRow({ index, itemId, hidden, origins, dragY, enabled, onHold, o
       menuTimer.current = null;
     }
   }, []);
+  useEffect(() => clearMenuTimer, [clearMenuTimer]);
 
   const hold = useCallback(() => {
     onHoldRef.current(indexRef.current);
   }, []);
 
-  const lift = useCallback(() => {
-    onLiftRef.current(indexRef.current, y.value);
-  }, [y]);
-
   const release = useCallback((translationY, didDrag) => {
-    onReleaseRef.current(indexRef.current, translationY, didDrag);
-  }, []);
+    onReleaseRef.current(itemId, translationY, didDrag);
+  }, [itemId]);
 
   const armMenu = useCallback(() => {
     clearMenuTimer();
@@ -144,7 +117,7 @@ function SortableRow({ index, itemId, hidden, origins, dragY, enabled, onHold, o
         runOnJS(hold)();
       });
 
-    if (!enabled) return menu;
+    if (!enabled) return menu.enabled(hasHoldAction);
 
     const drag = Gesture.Pan()
       .maxPointers(1)
@@ -154,7 +127,7 @@ function SortableRow({ index, itemId, hidden, origins, dragY, enabled, onHold, o
         dragging.value = false;
         menuShown.value = false;
         dragY.value = 0;
-        runOnJS(armMenu)();
+        if (hasHoldAction) runOnJS(armMenu)();
       })
       .onUpdate((event) => {
         if (menuShown.value) return;
@@ -162,35 +135,36 @@ function SortableRow({ index, itemId, hidden, origins, dragY, enabled, onHold, o
         if (!dragging.value) {
           dragging.value = true;
           runOnJS(clearMenuTimer)();
-          runOnJS(lift)();
         }
         dragY.value = event.translationY;
       })
-      .onEnd((event) => {
-        const didDrag = dragging.value;
+      .onEnd((event, success) => {
+        const didDrag = dragging.value && success;
         dragging.value = false;
+        dragY.value = 0;
         runOnJS(clearMenuTimer)();
         runOnJS(release)(event.translationY, didDrag);
       })
       .onFinalize(() => {
+        if (dragging.value) runOnJS(release)(0, false);
         dragging.value = false;
+        dragY.value = 0;
         runOnJS(clearMenuTimer)();
       });
 
     return drag;
-  }, [armMenu, clearMenuTimer, dragY, dragging, enabled, hold, lift, menuShown, release]);
+  }, [armMenu, clearMenuTimer, dragY, dragging, enabled, hasHoldAction, hold, menuShown, release]);
 
   return (
     <GestureDetector gesture={gesture}>
       <Animated.View
-        entering={listEnter(index)}
+        entering={animateOnMount ? listEnter(index) : undefined}
         onLayout={(event) => {
-          const { y: top, height } = event.nativeEvent.layout;
-          y.value = top;
+          const { height } = event.nativeEvent.layout;
           origins.value = { ...origins.value, [itemId]: height };
         }}
-        style={{ marginBottom: GAP }}>
-        <View style={{ opacity: hidden ? 0 : 1 }}>{children}</View>
+        style={[{ marginBottom: GAP, backgroundColor: rowBackgroundColor, borderRadius: 20 }, dragStyle]}>
+        {children}
       </Animated.View>
     </GestureDetector>
   );

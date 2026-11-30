@@ -454,8 +454,9 @@ function ExamsContent({ profile }) {
             {packs.length === 0 && <ThemedText>{t("examNoPacks")}</ThemedText>}
             {manage && packs.length > 1 && <ThemedText type="small" themeColor="textSecondary">{t("examReorderHint")}</ThemedText>}
             <SortableSection items={packs} enabled={manage && packs.length > 1 && !busy} onReorder={reorderPacks}
+              rowBackgroundColor={theme.backgroundElement} animateOnMount={false}
               renderItem={(pack) => <GlassCard key={pack.id}>
-              <Pressable style={card} className="active:opacity-70"
+              <Pressable style={card}
                 accessibilityRole="button" onPress={() => openPack(pack)}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
                   <View style={{ width: 40, height: 40, borderRadius: 12, alignItems: "center",
