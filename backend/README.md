@@ -142,6 +142,7 @@ After that it works from any directory:
 ```bash
 unimate start            # start containers
 unimate stop             # stop containers
+unimate restart          # recreate backend and reload backend/.env; leaves db running
 unimate status           # show container state
 unimate logs backend     # follow logs; use "db" for the database
 unimate update           # git pull, rebuild the API, wait until healthy

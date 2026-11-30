@@ -16,6 +16,7 @@ Then use the shortcut for common operations:
 
 ```bash
 unimate start
+unimate restart
 unimate status
 unimate logs backend
 unimate logs db
@@ -32,6 +33,8 @@ unimate help
 ```
 
 The helper finds the repository relative to its own location, so `unimate` works from any directory. It uses `sudo docker compose` for Compose commands and `git pull --ff-only` for updates. `unimate update` pulls the latest code, which includes the helper itself, and rebuilds the API, so new commands are available as soon as it finishes. Open a new terminal (or run `source backend/ops/install.sh` again) to refresh tab completions.
+
+Use `unimate restart` after changing `backend/.env` to recreate the backend and load the new settings. It leaves the database container running and briefly interrupts the API.
 
 Use `unimate update -b BRANCH` to fetch a branch from `origin`, switch to its local branch (creating a tracking branch if needed), and fast-forward before rebuilding. Conflicting local changes or divergent local history must be resolved first. If the fast-forward fails, the checkout may already have switched, but the backend is not rebuilt. This switches the server's checkout and deploys that branch; check that it is compatible with the existing database and deployed mobile clients before running it.
 
@@ -120,7 +123,7 @@ sudo journalctl -u caddy -n 100 --no-pager
 
 The API docs are available at `https://api.unimate.be/docs`. The current API's client-supplied `X-User-Id` identity is not secure authentication; do not expose real users' private data or admin operations publicly until proper authentication and authorization have been implemented.
 
-Exam tables are added automatically on backend startup; back up the database before deploying and do not run the destructive test suite or seed command against production. To enable question generation, set `GEMINI_API_KEY` and `EXAM_AI_PASSWORD` in `backend/.env`, optionally set `GEMINI_MODEL` (default `gemini-4-hydrogen`), and recreate the backend container. Existing `XAI_API_KEY` and `XAI_MODEL` settings no longer enable generation. Older app builds still say that material is sent to Grok, so update the app or inform moderators that it is now sent to Google Gemini. Keep both secrets out of the app build and logs. The password only protects AI generation: other exam-management actions still inherit the insecure identity scheme described above. Uploaded documents and text are sent to Google Gemini with interaction storage disabled; Google's applicable data handling and retention policies still apply. Token usage is recorded in `exam_generation_log` when returned by the provider.
+Exam tables are added automatically on backend startup; back up the database before deploying and do not run the destructive test suite or seed command against production. To enable question generation, set `GEMINI_API_KEY` and `EXAM_AI_PASSWORD` in `backend/.env`, optionally set `GEMINI_MODEL` (default `gemini-4-hydrogen`), and run `unimate restart`. Existing `XAI_API_KEY` and `XAI_MODEL` settings no longer enable generation. Older app builds still say that material is sent to Grok, so update the app or inform moderators that it is now sent to Google Gemini. Keep both secrets out of the app build and logs. The password only protects AI generation: other exam-management actions still inherit the insecure identity scheme described above. Uploaded documents and text are sent to Google Gemini with interaction storage disabled; Google's applicable data handling and retention policies still apply. Token usage is recorded in `exam_generation_log` when returned by the provider.
 
 ### 4. Configure the mobile app
 

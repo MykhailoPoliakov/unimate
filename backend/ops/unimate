@@ -21,6 +21,15 @@ case "$1" in
     $COMPOSE down
     ;;
 
+  restart)
+    if [ "$#" -ne 1 ]; then
+      echo "Usage: unimate restart" >&2
+      exit 1
+    fi
+    echo "Recreating backend to reload its environment..."
+    $COMPOSE up -d --force-recreate --no-deps backend
+    ;;
+
   status)
     $COMPOSE ps
     ;;
@@ -139,6 +148,7 @@ Usage: unimate <command>
 
   start                       start containers
   stop                        stop containers
+  restart                     recreate backend and reload its environment
   status                      show container state
   logs [backend|db]           follow logs (default: backend)
   update [-b <branch>]        update current or origin branch, rebuild and wait

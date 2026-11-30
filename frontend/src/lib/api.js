@@ -1,4 +1,6 @@
 import Constants from "expo-constants"
+import { File } from "expo-file-system"
+import { fetch as expoFetch } from "expo/fetch"
 import { Platform } from "react-native"
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
@@ -138,13 +140,18 @@ export async function generateExamQuestions(userId, packId, password, options, f
       if (!file.file) throw new Error("Cannot read the selected file")
       form.append("files", file.file, file.name)
     } else {
-      form.append("files", { uri: file.uri, name: file.name, type: file.mimeType ?? "application/octet-stream" })
+      const localFile = new File(file.uri)
+      form.append("files", {
+        name: file.name,
+        type: file.mimeType ?? "application/octet-stream",
+        bytes: () => localFile.bytes(),
+      })
     }
   }
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 120_000)
   try {
-    const response = await fetch(`${API_BASE_URL}/exams/packs/${packId}/generate`, {
+    const response = await expoFetch(`${API_BASE_URL}/exams/packs/${packId}/generate`, {
       method: "POST",
       headers: { "X-User-Id": String(userId), Accept: "application/json" },
       body: form,
