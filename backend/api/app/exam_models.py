@@ -43,7 +43,8 @@ class ExamQuestion(Base):
     __tablename__ = "exam_questions"
     __table_args__ = (
         CheckConstraint("difficulty IN ('easy', 'medium', 'hard')"),
-        CheckConstraint("kind IN ('multiple_choice', 'true_false')"),
+        CheckConstraint("kind IN ('multiple_choice', 'multi_select', 'true_false', 'short_answer')",
+                        name="exam_questions_kind_values"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -53,6 +54,8 @@ class ExamQuestion(Base):
     difficulty: Mapped[str] = mapped_column(String(10))
     choices_json: Mapped[str] = mapped_column(Text)
     correct_index: Mapped[int]
+    answers_json: Mapped[str | None] = mapped_column(Text)
+    diagram_svg: Mapped[str | None] = mapped_column(Text)
     explanation: Mapped[str] = mapped_column(Text)
     sort_order: Mapped[int] = mapped_column(default=0)
 

@@ -28,6 +28,15 @@ async def lifespan(app: FastAPI):
             ExamClass.__table__, ExamPack.__table__, ExamQuestion.__table__, ExamPass.__table__,
             ExamStudyDay.__table__, ExamStreak.__table__, ExamGenerationLog.__table__,
         ])
+        connection.execute(text("ALTER TABLE exam_questions ADD COLUMN IF NOT EXISTS answers_json TEXT"))
+        connection.execute(text("ALTER TABLE exam_questions ADD COLUMN IF NOT EXISTS diagram_svg TEXT"))
+        connection.execute(text("ALTER TABLE exam_questions DROP CONSTRAINT IF EXISTS exam_questions_kind_check"))
+        if not any(item["name"] == "exam_questions_kind_values"
+                   for item in inspect(connection).get_check_constraints("exam_questions")):
+            connection.execute(text(
+                "ALTER TABLE exam_questions ADD CONSTRAINT exam_questions_kind_values "
+                "CHECK (kind IN ('multiple_choice', 'multi_select', 'true_false', 'short_answer'))"
+            ))
         connection.execute(text("ALTER TABLE exam_classes ADD COLUMN IF NOT EXISTS start_date DATE"))
         connection.execute(text("ALTER TABLE exam_classes ADD COLUMN IF NOT EXISTS end_date DATE"))
         connection.execute(text("ALTER TABLE exam_classes ADD COLUMN IF NOT EXISTS academic_year_start INTEGER"))

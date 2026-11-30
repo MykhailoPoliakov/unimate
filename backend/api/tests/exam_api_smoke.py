@@ -149,17 +149,13 @@ class ExamApiTests(unittest.TestCase):
         self.assertFalse(classes[2]["active"])
         self.assertEqual(self.request("GET", f"/exams/classes/{future.json()['id']}/packs", self.student).status_code, 200)
         academic_year = {"academic_year_start": current_year - 1}
-        self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/academic-year", self.limited, json=academic_year).status_code, 404)
-        self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/academic-year", self.student, json=academic_year).status_code, 403)
-        updated = self.request("PUT", f"/exams/classes/{cls_id}/academic-year", self.moderator, json=academic_year)
-        self.assertEqual(updated.status_code, 200, updated.text)
-        self.assertFalse(updated.json()["active"])
-        self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/academic-year", self.moderator,
-                                      json={"academic_year_start": current_year + 1}).status_code, 409)
-        legacy = self.request("PUT", f"/exams/classes/{cls_id}/schedule", self.moderator,
-                              json={"start_date": f"{current_year}-09-01", "end_date": f"{current_year}-12-31"})
-        self.assertEqual(legacy.status_code, 200, legacy.text)
-        self.assertEqual(legacy.json()["academic_year_start"], current_year)
+        for path, body in [("academic-year", academic_year),
+                           ("schedule", {"start_date": f"{current_year}-09-01", "end_date": f"{current_year}-12-31"})]:
+            self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/{path}", self.limited, json=body).status_code, 404)
+            self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/{path}", self.student, json=body).status_code, 403)
+            self.assertEqual(self.request("PUT", f"/exams/classes/{cls_id}/{path}", self.moderator, json=body).status_code, 409)
+        unchanged = next(item for item in self.request("GET", "/exams/manage/classes", self.moderator).json() if item["id"] == cls_id)
+        self.assertEqual(unchanged["academic_year_start"], current_year)
         with Session() as db:
             db.get(ExamPack, published.id).published = False
             db.commit()
@@ -282,6 +278,96 @@ class ExamApiTests(unittest.TestCase):
         with Session() as db:
             self.assertEqual(db.scalars(select(ExamQuestion)).all(), [])
             self.assertEqual(db.scalars(select(ExamPass)).all(), [])
+
+    def test_mixed_question_types_auto_generation_editing_and_legacy_clients(self):
+        _, pack = self.create_pack()
+        questions = [
+            {"prompt": "Pick all valid", "kind": "multi_select", "difficulty": "hard",
+             "choices": ["a", "b", "c"], "correct_indexes": [0, 2], "explanation": "a and c"},
+            {"prompt": "How many bits in a byte? Enter a number", "kind": "short_answer", "difficulty": "hard",
+             "accepted_answers": ["8", "eight"], "explanation": "8 bits",
+             "diagram_svg": '<svg viewBox="0 0 10 10"><rect x="1" y="1" width="5" height="5"/></svg>'},
+            {"prompt": "Bad diagram", "kind": "true_false", "difficulty": "easy", "choices": ["True", "False"],
+             "correct_index": 1, "explanation": "no",
+             "diagram_svg": '<svg viewBox="0 0 1 1"><script>alert(1)</script></svg>'},
+        ]
+        generated = {"choices": [{"message": {"content": json.dumps({"questions": questions})}}], "usage": {}}
+        data = {"password": "test-password", "total": "3", "kinds": "multi_select,short_answer,true_false",
+                "instructions": "Skip Python", "diagrams": "true"}
+        files = [("files", ("week.txt", b"material", "text/plain"))]
+        with patch.object(exams, "generate_questions", return_value=generated) as generate:
+            response = self.request("POST", f"/exams/packs/{pack}/generate", self.moderator, data=data, files=files)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(generate.call_args.args[2]["instructions"], "Skip Python")
+            wrong_kind = self.request("POST", f"/exams/packs/{pack}/generate", self.moderator,
+                                      data={**data, "kinds": "true_false"}, files=files)
+            self.assertEqual(wrong_kind.status_code, 502, wrong_kind.text)
+        review = self.request("GET", f"/exams/packs/{pack}/questions?manage=true&v=2", self.moderator).json()
+        self.assertEqual([item["kind"] for item in review], ["multi_select", "short_answer", "true_false"])
+        self.assertEqual(review[0]["correct_indexes"], [0, 2])
+        self.assertIn("<rect", review[1]["diagram_svg"])
+        self.assertIsNone(review[2]["diagram_svg"])
+        legacy = self.request("GET", f"/exams/packs/{pack}/questions?manage=true", self.moderator).json()
+        self.assertEqual([item["kind"] for item in legacy], ["true_false"])
+
+        review[1]["accepted_answers"] = ["8", "eight", "8 bits"]
+        review.append({"prompt": "Added by hand", "kind": "multiple_choice", "difficulty": "medium",
+                       "choices": ["x", "y"], "correct_index": 1, "explanation": "y"})
+        stale = self.request("PUT", f"/exams/packs/{pack}/questions", self.moderator, json=review)
+        self.assertEqual(stale.status_code, 200, stale.text)
+        review = self.request("GET", f"/exams/packs/{pack}/questions?manage=true&v=2", self.moderator).json()
+        self.assertEqual(len(review), 4)
+        removed = review.pop(2)
+        self.assertEqual(self.request("PUT", f"/exams/packs/{pack}/questions", self.moderator, json=review).status_code, 409)
+        done = self.request("PUT", f"/exams/packs/{pack}/questions?delete={removed['id']}", self.moderator, json=review)
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertEqual(self.request("PUT", f"/exams/packs/{pack}/published?published=true", self.moderator).status_code, 200)
+
+        public = self.request("GET", f"/exams/packs/{pack}/questions?v=2", self.student).json()
+        multi, typed, added = public
+        self.assertNotIn("correct_indexes", multi)
+        self.assertNotIn("accepted_answers", typed)
+        answer = lambda question, body: self.request("POST", f"/exams/questions/{question['id']}/answer", self.student, json=body)
+        self.assertFalse(answer(multi, {"choice_indexes": [0]}).json()["correct"])
+        self.assertTrue(answer(multi, {"choice_indexes": [2, 0]}).json()["correct"])
+        self.assertEqual(answer(typed, {"text": " "}).status_code, 422)
+        self.assertFalse(answer(typed, {"text": "9"}).json()["correct"])
+        self.assertTrue(answer(typed, {"text": " Eight. "}).json()["correct"])
+        self.assertEqual(answer(multi, {"choice_index": 0}).status_code, 422)
+        self.assertTrue(answer(added, {"choice_index": 1}).json()["correct"])
+
+    def test_diagram_sanitizer_keeps_only_drawing_markup(self):
+        from app.exam_diagrams import sanitize_svg
+        safe = '<svg viewBox="0 0 9 9" width="50"><g stroke="#222"><path d="M0 0L9 9"/><text x="1" y="2">A &lt; B</text></g></svg>'
+        cleaned = sanitize_svg(safe)
+        self.assertIn("<path", cleaned)
+        self.assertNotIn("width=\"50\"", cleaned)
+        for unsafe in [
+            '<svg viewBox="0 0 1 1"><image href="http://x/a.png"/></svg>',
+            '<svg viewBox="0 0 1 1"><rect fill="url(http://x)"/></svg>',
+            '<svg viewBox="0 0 1 1" onload="x()"></svg>',
+            '<!DOCTYPE svg [<!ENTITY a "b">]><svg viewBox="0 0 1 1"/>',
+            '<svg viewBox="0 0 1 1"><foreignObject/></svg>',
+            "not xml",
+        ]:
+            self.assertIsNone(sanitize_svg(unsafe), unsafe)
+
+    def test_new_packs_go_first_and_can_be_reordered(self):
+        cls, first = self.create_pack()
+        url = f"/exams/classes/{cls}/packs"
+        ids = [first]
+        for name in ["Week 2", "Week 3"]:
+            created = self.request("POST", url, self.moderator, json={"name": name})
+            self.assertEqual(created.status_code, 201, created.text)
+            ids.insert(0, created.json()["id"])
+        listed = lambda: [item["id"] for item in self.request("GET", f"{url}?manage=true", self.moderator).json()]
+        self.assertEqual(listed(), ids)
+        ids.reverse()
+        self.assertEqual(self.request("PUT", f"{url}/order", self.student, json=ids).status_code, 403)
+        self.assertEqual(self.request("PUT", f"{url}/order", self.limited, json=ids).status_code, 404)
+        self.assertEqual(self.request("PUT", f"{url}/order", self.moderator, json=ids[:-1]).status_code, 409)
+        self.assertEqual(self.request("PUT", f"{url}/order", self.moderator, json=ids).status_code, 200)
+        self.assertEqual(listed(), ids)
 
     def test_invalid_generation_preserves_draft_and_logs_usage(self):
         _, pack = self.create_pack()

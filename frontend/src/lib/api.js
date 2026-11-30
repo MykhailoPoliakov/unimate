@@ -108,29 +108,31 @@ export const examsApi = {
     api.get(manage ? "/exams/manage/classes" : "/exams/classes", userId),
   programs: (userId) => api.get("/exams/programs", userId),
   createClass: (userId, data) => api.post("/exams/classes", data, userId),
-  updateClassAcademicYear: (userId, id, data) => api.put(`/exams/classes/${id}/academic-year`, data, userId),
   deleteClass: (userId, id) => api.delete(`/exams/classes/${id}`, userId),
   packs: (userId, id, manage = false) =>
     api.get(`/exams/classes/${id}/packs?manage=${manage}`, userId),
   createPack: (userId, id, data) =>
     api.post(`/exams/classes/${id}/packs`, data, userId),
   deletePack: (userId, id) => api.delete(`/exams/packs/${id}`, userId),
+  reorderPacks: (userId, classId, ids) => api.put(`/exams/classes/${classId}/packs/order`, ids, userId),
   questions: (userId, id, manage = false) =>
-    api.get(`/exams/packs/${id}/questions?manage=${manage}`, userId),
-  replaceQuestions: (userId, id, data) =>
-    api.put(`/exams/packs/${id}/questions`, data, userId),
+    api.get(`/exams/packs/${id}/questions?manage=${manage}&v=2`, userId),
+  replaceQuestions: (userId, id, data, removedIds = []) =>
+    api.put(`/exams/packs/${id}/questions?delete=${removedIds.join(",")}`, data, userId),
   publish: (userId, id, published) =>
     api.put(`/exams/packs/${id}/published?published=${published}`, undefined, userId),
-  answer: (userId, id, choiceIndex) =>
-    api.post(`/exams/questions/${id}/answer`, { choice_index: choiceIndex }, userId),
+  answer: (userId, id, body) =>
+    api.post(`/exams/questions/${id}/answer`, body, userId),
   streak: (userId) => api.get("/exams/streak", userId),
 }
 
-export async function generateExamQuestions(userId, packId, password, counts, files) {
+export async function generateExamQuestions(userId, packId, password, options, files) {
   const form = new FormData()
   form.append("password", password)
-  form.append("multiple_choice", String(counts.multipleChoice))
-  form.append("true_false", String(counts.trueFalse))
+  form.append("total", String(options.total))
+  form.append("kinds", options.kinds.join(","))
+  form.append("instructions", options.instructions)
+  form.append("diagrams", String(options.diagrams))
   for (const file of files) {
     if (Platform.OS === "web") {
       if (!file.file) throw new Error("Cannot read the selected file")

@@ -1,12 +1,12 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useFocusEffect, usePathname, useRouter } from 'expo-router';
+import { Stack, useFocusEffect, usePathname, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { useCallback, useEffect, useRef } from 'react';
-import { Alert, RefreshControl, ScrollView } from 'react-native';
+import { Alert, Pressable, RefreshControl, ScrollView } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { listEnter, PressScale } from '@/components/motion';
+import { listEnter } from '@/components/motion';
 import { PostCard } from '@/components/news-ui';
 import { useReload } from '@/components/reload-button';
 import { GradientBackground } from '@/components/gradient-background';
@@ -101,6 +101,21 @@ export default function NewsScreen() {
 
   return (
     <ThemedView className="flex-1 bg-transparent">
+      <Stack.Screen
+        options={{
+          headerRight: () => canManageNews ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('newPost')}
+              onPress={() => router.push('/news/compose')}
+              hitSlop={8}
+              className="active:opacity-70"
+              style={{ width: 32, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+              <Ionicons name="add" size={24} color={theme.primary} />
+            </Pressable>
+          ) : null,
+        }}
+      />
       <GradientBackground />
       <SafeAreaView className="flex-1" edges={[]} style={{ paddingTop: headerHeight }}>
         <ScrollView
@@ -125,21 +140,6 @@ export default function NewsScreen() {
               colors={[theme.primary]}
             />
           }>
-          {canManageNews && (
-            <ThemedView className="items-end bg-transparent">
-              <PressScale
-                accessibilityRole="button"
-                accessibilityLabel={t('newPost')}
-                onPress={() => router.push('/news/compose')}
-                pressedScale={0.94}>
-                <ThemedView
-                  type="backgroundSelected"
-                  className="w-[40px] h-[40px] rounded-five items-center justify-center">
-                  <Ionicons name="add" size={22} color={theme.primary} />
-                </ThemedView>
-              </PressScale>
-            </ThemedView>
-          )}
           {posts.length === 0 ? (
             <ThemedView className="items-center py-six bg-transparent">
               <ThemedText themeColor="textSecondary" className="text-center">

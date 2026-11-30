@@ -4,7 +4,6 @@ import { useEffect, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, TextInput } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { DEFAULT_LINK_COLOR } from '@/components/button-modal';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { campusServicesFor } from '@/constants/campus-services';
@@ -41,12 +40,17 @@ export default function HomeButtonsSettingsScreen() {
         const defaults = campusServicesFor(profile.institution, profile.language).map((button) => ({
           id: button.id,
           title: button.title,
-          description: button.description,
           url: button.url,
-          color: button.color,
           platform: button.platform ?? 'custom',
         }));
-        setButtons(config.configured ? config.buttons : defaults);
+        setButtons(
+          (config.configured ? config.buttons : defaults).map(({ id, title, url, platform }) => ({
+            id,
+            title,
+            url,
+            platform,
+          }))
+        );
       })
       .catch((error) => {
         if (!cancelled) {
@@ -80,9 +84,7 @@ export default function HomeButtonsSettingsScreen() {
         {
           id: `draft-${Date.now()}`,
           title: schedule.title,
-          description: schedule.description,
           url: schedule.url,
-          color: schedule.color,
           platform: 'schedule',
         },
       ]);
@@ -93,9 +95,7 @@ export default function HomeButtonsSettingsScreen() {
       {
         id: `draft-${Date.now()}-${Math.random().toString(36).slice(2)}`,
         title: '',
-        description: '',
         url: '',
-        color: DEFAULT_LINK_COLOR,
         platform: 'custom',
       },
     ]);
@@ -187,9 +187,7 @@ export default function HomeButtonsSettingsScreen() {
                   </ThemedView>
                   {[
                     ['title', t('homeButtonName'), false],
-                    ['description', t('homeButtonSubtitle'), false],
                     ['url', t('homeButtonLink'), true],
-                    ['color', t('homeButtonColor'), false],
                   ].map(([field, label, url]) => (
                     <TextInput
                       key={field}
@@ -200,8 +198,7 @@ export default function HomeButtonsSettingsScreen() {
                       autoCapitalize="none"
                       autoCorrect={false}
                       keyboardType={url ? 'url' : 'default'}
-                      maxLength={field === 'description' ? 100 : undefined}
-                      accessibilityLabel={label}
+                                            accessibilityLabel={label}
                       className="rounded-three px-three py-two text-base font-medium"
                       style={{
                         backgroundColor: theme.background,

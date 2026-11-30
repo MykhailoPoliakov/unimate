@@ -3,17 +3,26 @@ import * as DocumentPicker from "expo-document-picker"
 import { useFocusEffect } from "expo-router"
 import { useCallback, useRef, useState } from "react"
 import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, TextInput, View } from "react-native"
+import { GestureHandlerRootView } from "react-native-gesture-handler"
 import { SafeAreaView } from "react-native-safe-area-context"
+import { SvgXml } from "react-native-svg"
 
+import { GlassButton, GlassCard, GlassCircleButton } from "@/components/glass-card"
 import { GradientBackground } from "@/components/gradient-background"
+import { SortableSection } from "@/components/sortable-section"
 import { ThemedText } from "@/components/themed-text"
 import { BottomTabGap } from "@/constants/theme"
 import { useI18n } from "@/hooks/use-i18n"
 import { useProfile } from "@/hooks/use-profile"
+import { useTheme } from "@/hooks/use-theme"
 import { examsApi, generateExamQuestions } from "@/lib/api"
 
-const card = { backgroundColor: "#171a1d", borderColor: "#30343a", borderWidth: 1, borderRadius: 18, padding: 16, gap: 10 }
-const input = { color: "#f2f0ea", backgroundColor: "#22262a", borderRadius: 10, padding: 12, minHeight: 44 }
+const card = { padding: 16, gap: 12 }
+const QUESTION_KINDS = ["multiple_choice", "multi_select", "true_false", "short_answer"]
+const KIND_LABELS = {
+  multiple_choice: "examKindSingle", multi_select: "examKindMulti",
+  true_false: "examKindTrueFalse", short_answer: "examKindTyped",
+}
 const row = { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }
 
 function currentAcademicYear() {
@@ -21,29 +30,52 @@ function currentAcademicYear() {
   return now.getUTCFullYear() - (now.getUTCMonth() < 8 ? 1 : 0)
 }
 
-function Button({ title, onPress, disabled, danger }) {
+function Button({ title, onPress, disabled, danger, primary, alignStart }) {
+  const theme = useTheme()
   return (
-    <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityState={{ disabled: !!disabled }}
-      style={{ backgroundColor: danger ? "#66353c" : "#343b41", borderRadius: 12, padding: 12, opacity: disabled ? 0.5 : 1 }}>
-      <ThemedText>{title}</ThemedText>
-    </Pressable>
+    <GlassButton onPress={onPress} disabled={disabled}
+      tint={danger ? theme.error : primary ? theme.primary : undefined}>
+      <ThemedText type="smallBold" style={{ color: danger ? theme.error : primary ? theme.primary : theme.text,
+        textAlign: alignStart ? "left" : "center" }}>{title}</ThemedText>
+    </GlassButton>
   )
 }
 
 function Field({ value, onChangeText, placeholder, label, secureTextEntry, keyboardType, multiline, editable = true, maxLength }) {
+  const theme = useTheme()
   return <TextInput value={value} onChangeText={onChangeText} placeholder={placeholder}
-    placeholderTextColor="#a5a9ae" secureTextEntry={secureTextEntry} keyboardType={keyboardType}
-    multiline={multiline} editable={editable} maxLength={maxLength} style={input} accessibilityLabel={label ?? placeholder} />
+    placeholderTextColor={theme.textSecondary} secureTextEntry={secureTextEntry} keyboardType={keyboardType}
+    multiline={multiline} editable={editable} maxLength={maxLength} accessibilityLabel={label ?? placeholder}
+    style={{ color: theme.text, backgroundColor: theme.glass, borderWidth: 1, borderColor: theme.glassBorder, borderRadius: 16, padding: 16, minHeight: 48 }} />
 }
 
 function Choice({ title, selected, onPress, disabled }) {
+  const theme = useTheme()
   return (
-    <Pressable accessibilityRole="radio" accessibilityState={{ checked: selected, disabled: !!disabled }}
-      onPress={onPress} disabled={disabled}
-      style={{ backgroundColor: selected ? "#343f3b" : "#22262a", borderColor: selected ? "#4ecb8c" : "#30343a",
-        borderWidth: 1, borderRadius: 12, padding: 12, opacity: disabled ? 0.5 : 1 }}>
-      <ThemedText>{title}</ThemedText>
-    </Pressable>
+    <GlassButton accessibilityRole="radio" accessibilityState={{ checked: selected }}
+      onPress={onPress} disabled={disabled} tint={selected ? theme.primary : undefined}>
+      <ThemedText type="smallBold" style={{ color: selected ? theme.primary : theme.text }}>{title}</ThemedText>
+    </GlassButton>
+  )
+}
+
+function Diagram({ xml }) {
+  if (!xml) return null
+  return (
+    <View style={{ backgroundColor: "#FFFFFF", borderRadius: 12, padding: 8, alignItems: "center" }}>
+      <SvgXml xml={xml} width="100%" height={200} />
+    </View>
+  )
+}
+
+function ProgressBar({ passed, total, label }) {
+  const theme = useTheme()
+  return (
+    <View accessibilityRole="progressbar" accessibilityLabel={label}
+      accessibilityValue={{ min: 0, max: total || 1, now: passed }}
+      style={{ height: 6, backgroundColor: theme.backgroundSelected, borderRadius: 3, overflow: "hidden" }}>
+      <View style={{ height: 6, width: `${total ? (100 * passed) / total : 0}%`, backgroundColor: theme.success, borderRadius: 3 }} />
+    </View>
   )
 }
 
@@ -65,6 +97,7 @@ export default function ExamsScreen() {
 
 function ExamsContent({ profile }) {
   const { t } = useI18n()
+  const theme = useTheme()
   const userId = profile?.userId
   const canManage = ["admin", "moderator"].includes(profile?.role)
   const [manage, setManage] = useState(false)
@@ -89,10 +122,14 @@ function ExamsContent({ profile }) {
   const [academicYear, setAcademicYear] = useState(() => String(currentAcademicYear()))
   const [showClassForm, setShowClassForm] = useState(false)
   const [packName, setPackName] = useState("")
-  const [order, setOrder] = useState("1")
   const [password, setPassword] = useState("")
-  const [multipleChoice, setMultipleChoice] = useState("5")
-  const [trueFalse, setTrueFalse] = useState("2")
+  const [genTotal, setGenTotal] = useState("10")
+  const [genKinds, setGenKinds] = useState(QUESTION_KINDS)
+  const [instructions, setInstructions] = useState("")
+  const [diagrams, setDiagrams] = useState(true)
+  const [removedIds, setRemovedIds] = useState([])
+  const [picked, setPicked] = useState([])
+  const [typed, setTyped] = useState("")
   const [files, setFiles] = useState([])
 
   const loadClasses = useCallback(async () => {
@@ -150,15 +187,35 @@ function ExamsContent({ profile }) {
     const data = await examsApi.questions(userId, pack.id, manage)
     setQuestions(data)
     setReviewDirty(false)
+    setRemovedIds([])
     setSelectedPack(pack)
     setQuestionIndex(Math.max(0, data.findIndex((question) => !question.passed)))
-    setAnswer(null)
+    resetAnswer()
   })
 
   const reloadPacks = async () => setPacks(await examsApi.packs(userId, selectedClass.id, manage))
   const reloadQuestions = async () => {
     setQuestions(await examsApi.questions(userId, selectedPack.id, manage))
     setReviewDirty(false)
+    setRemovedIds([])
+  }
+  const reorderPacks = (next) => {
+    const previous = packs
+    setPacks(next)
+    void run(async () => {
+      try {
+        await examsApi.reorderPacks(userId, selectedClass.id, next.map((pack) => pack.id))
+      } catch (err) {
+        setPacks(previous)
+        await reloadPacks().catch(() => {})
+        throw err
+      }
+    })
+  }
+  const resetAnswer = () => {
+    setAnswer(null)
+    setPicked([])
+    setTyped("")
   }
 
   const updateQuestion = (index, field, value) => {
@@ -170,17 +227,65 @@ function ExamsContent({ profile }) {
     setQuestions((current) => current.map((item, i) => i === index
       ? { ...item, choices: item.choices.map((choice, j) => j === choiceIndex ? value : choice) } : item))
   }
-  const submitAnswer = (choiceIndex) => run(async () => {
-    const result = await examsApi.answer(userId, questions[questionIndex].id, choiceIndex)
+  const addChoice = (index) => {
+    setReviewDirty(true)
+    setQuestions((current) => current.map((item, i) => i === index && item.choices.length < 6
+      ? { ...item, choices: [...item.choices, ""] } : item))
+  }
+  const removeChoice = (index, choiceIndex) => {
+    setReviewDirty(true)
+    setQuestions((current) => current.map((item, i) => {
+      const min = item.kind === "multi_select" ? 3 : 2
+      if (i !== index || item.choices.length <= min) return item
+      const shift = (value) => value > choiceIndex ? value - 1 : value
+      const correct = (item.correct_indexes ?? []).filter((value) => value !== choiceIndex).map(shift)
+      return { ...item, choices: item.choices.filter((_, j) => j !== choiceIndex),
+        correct_index: item.correct_index === choiceIndex ? 0 : shift(item.correct_index),
+        correct_indexes: item.kind === "multi_select" && !correct.length ? [0] : correct }
+    }))
+  }
+  const changeKind = (index, kind) => {
+    setReviewDirty(true)
+    setQuestions((current) => current.map((item, i) => {
+      if (i !== index || item.kind === kind) return item
+      const choices = kind === "true_false" ? ["True", "False"]
+        : kind === "short_answer" ? []
+        : item.choices.length >= (kind === "multi_select" ? 3 : 2) && item.kind !== "true_false" ? item.choices
+        : kind === "multi_select" ? ["", "", ""] : ["", ""]
+      return { ...item, kind, choices, correct_index: 0, correct_indexes: kind === "multi_select" ? [0] : [],
+        accepted_answers: kind === "short_answer" ? (item.accepted_answers?.length ? item.accepted_answers : [""]) : [] }
+    }))
+  }
+  const toggleCorrect = (index, choiceIndex) => {
+    const current = questions[index].correct_indexes ?? []
+    updateQuestion(index, "correct_indexes", current.includes(choiceIndex)
+      ? current.filter((value) => value !== choiceIndex) : [...current, choiceIndex].sort())
+  }
+  const addQuestion = () => {
+    setReviewDirty(true)
+    setQuestions((current) => [...current, { _key: `new-${Date.now()}-${current.length}`, prompt: "", kind: "multiple_choice",
+      difficulty: "medium", choices: ["", ""], correct_index: 0, correct_indexes: [], accepted_answers: [],
+      diagram_svg: null, explanation: "" }])
+  }
+  const removeQuestion = (index) => {
+    setReviewDirty(true)
+    const item = questions[index]
+    if (item.id != null) setRemovedIds((current) => [...current, item.id])
+    setQuestions((current) => current.filter((_, i) => i !== index))
+  }
+  const submitAnswer = (body) => run(async () => {
+    const result = await examsApi.answer(userId, questions[questionIndex].id, body)
     setAnswer(result)
     if (result.correct) {
       setQuestions((current) => current.map((item, index) => index === questionIndex ? { ...item, passed: true } : item))
     }
   })
 
+  const generationTotal = Number(genTotal)
+  const validGeneration = Number.isInteger(generationTotal) && generationTotal >= 1 && generationTotal <= 30 && genKinds.length > 0
   const startGeneration = () => confirmAction(t("examGenerateWarning"), () => run(async () => {
     await generateExamQuestions(userId, selectedPack.id, password, {
-      multipleChoice: Number(multipleChoice), trueFalse: Number(trueFalse),
+      total: generationTotal, kinds: genKinds, instructions, diagrams,
     }, files)
     setPassword("")
     setFiles([])
@@ -198,14 +303,34 @@ function ExamsContent({ profile }) {
   const canCreateClass = !!selectedProgram && year >= 1 && year <= yearCount &&
     (term === 1 || term === 2) && !!className.trim() && validAcademicYear && selectedProgram.academic_year_supported === true
 
+  const goBack = () => {
+    const leave = () => {
+      setError("")
+      if (selectedPack) {
+        setSelectedPack(null)
+        setReviewDirty(false)
+        void run(reloadPacks)
+      } else {
+        setSelectedClass(null)
+      }
+    }
+    if (reviewDirty) confirmAction(t("examDiscardChanges"), leave, t)
+    else leave()
+  }
+
   return (
-    <View style={{ flex: 1 }}>
+    <GestureHandlerRootView style={{ flex: 1 }}>
       <GradientBackground />
       <SafeAreaView style={{ flex: 1 }} edges={["top"]}>
-        <ScrollView contentContainerStyle={{ padding: 24, paddingBottom: BottomTabGap, gap: 16, width: "100%", maxWidth: 800, alignSelf: "center" }}>
-          <View style={{ ...row, justifyContent: "space-between" }}>
-            <ThemedText type="subtitle">{t("exams")}</ThemedText>
-            {canManage && !selectedClass && <Button title={t(manage ? "examStudy" : "examManage")} disabled={busy}
+        <View style={{ width: "100%", maxWidth: 800, alignSelf: "center", flexDirection: "row", flexWrap: "wrap",
+          alignItems: "center", gap: 12, paddingHorizontal: 24, paddingTop: 8, paddingBottom: 8 }}>
+            {selectedClass && <GlassCircleButton onPress={goBack} disabled={busy}
+              icon={Platform.OS === "ios" ? "chevron-back" : "arrow-back"} accessibilityLabel={t("examBack")} />}
+            <ThemedText type="subtitle" numberOfLines={1} style={{ flexGrow: 1, flexShrink: 1, minWidth: selectedClass ? 0 : 120 }}>
+              {selectedPack?.name ?? selectedClass?.name ?? t("exams")}
+            </ThemedText>
+            {canManage && !selectedClass && <View style={{ marginLeft: "auto", maxWidth: "100%" }}>
+              <Button title={t(manage ? "examStudy" : "examManage")} disabled={busy}
               onPress={() => {
                 classesRequest.current += 1
                 setClassesLoaded(false)
@@ -213,22 +338,18 @@ function ExamsContent({ profile }) {
                 setShowClassForm(false)
                 setAcademicYear(String(currentAcademicYear()))
                 setManage(!manage)
-              }} />}
-          </View>
-          {(selectedClass || selectedPack) && <Button title={t("examBack")} disabled={busy} onPress={() => {
-            const goBack = () => {
-              setError("")
-              if (selectedPack) { setSelectedPack(null); setReviewDirty(false); void run(reloadPacks) }
-              else setSelectedClass(null)
-            }
-            if (reviewDirty) confirmAction(t("examDiscardChanges"), goBack, t)
-            else goBack()
-          }} />}
-          {error ? <ThemedText style={{ color: "#ef8d99" }}>{error}</ThemedText> : null}
-          {busy && <ActivityIndicator color="#f2f0ea" />}
+              }} />
+            </View>}
+        </View>
+        <ScrollView key={`${manage}-${selectedClass?.id ?? ""}-${selectedPack?.id ?? ""}`}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 16, paddingBottom: BottomTabGap,
+            gap: 16, width: "100%", maxWidth: 800, alignSelf: "center" }}>
+          {error ? <ThemedText style={{ color: theme.error }}>{error}</ThemedText> : null}
+          {busy && <ActivityIndicator color={theme.primary} />}
 
           {!selectedClass && <>
-            {classesLoading ? <View style={row}><ActivityIndicator color="#f2f0ea" /><ThemedText>{t("loading")}</ThemedText></View> : null}
+            {classesLoading ? <View style={row}><ActivityIndicator color={theme.primary} /><ThemedText>{t("loading")}</ThemedText></View> : null}
             {!classesLoading && !classesLoaded && error ? <Button title={t("retry")} onPress={() => void loadClasses()} /> : null}
             {!classesLoading && classesLoaded && <>
               {manage && <>
@@ -239,21 +360,21 @@ function ExamsContent({ profile }) {
                     : profile?.role === "admin" ? "examAdminProgramUnavailable" : "examSelectedProgramUnavailable")}</ThemedText>}
               </>}
               {manage && selectedProgram && selectedProgram.academic_year_supported !== true &&
-                <ThemedText style={{ color: "#ef8d99" }}>{t("examBackendUpdateRequired")}</ThemedText>}
+                <ThemedText style={{ color: theme.error }}>{t("examBackendUpdateRequired")}</ThemedText>}
               {(!manage || selectedProgram) && <>
                 <View style={{ ...row, justifyContent: "space-between" }}>
                   <ThemedText type="smallBold">{t("examClasses")}</ThemedText>
                   {manage && !showClassForm && <Button title={t("examAddClass")} disabled={busy}
                     onPress={() => setShowClassForm(true)} />}
                 </View>
-                {manage && showClassForm && <View style={card}>
+                {manage && showClassForm && <GlassCard style={card}>
                   <ThemedText type="smallBold">{t("examAddClass")}</ThemedText>
                   <ThemedText type="small" themeColor="textSecondary">{selectedProgram.institution} · {selectedProgram.name}</ThemedText>
                   <ThemedText type="small">{t("examClassName")}</ThemedText>
                   <Field value={className} onChangeText={(value) => { setClassName(value); setError("") }}
                     placeholder={t("examClassName")} maxLength={200} editable={!busy} />
                   <ThemedText type="small">{t("examStudyYear")}</ThemedText>
-                  {!validDuration ? <ThemedText style={{ color: "#ef8d99" }}>{t("examInvalidDuration")}</ThemedText> : null}
+                  {!validDuration ? <ThemedText style={{ color: theme.error }}>{t("examInvalidDuration")}</ThemedText> : null}
                   <View style={row} accessibilityRole="radiogroup">
                     {Array.from({ length: yearCount }, (_, index) => index + 1).map((value) =>
                       <Choice key={value} title={t("yearLabel", { n: value })} selected={year === value}
@@ -270,7 +391,7 @@ function ExamsContent({ profile }) {
                   <ThemedText type="small" themeColor="textSecondary">{validAcademicYear
                     ? `${academicYear}–${Number(academicYear) + 1}` : t("examAcademicYearHelp")}</ThemedText>
                   <View style={row}>
-                    <Button title={t("examCreate")} disabled={busy || !canCreateClass} onPress={() => run(async () => {
+                    <Button primary title={t("examCreate")} disabled={busy || !canCreateClass} onPress={() => run(async () => {
                       try {
                         await examsApi.createClass(userId, { program_id: selectedProgram.id, name: className.trim(), year, term,
                           academic_year_start: Number(academicYear) })
@@ -291,85 +412,92 @@ function ExamsContent({ profile }) {
                       setError("")
                     }} />
                   </View>
-                </View>}
+                </GlassCard>}
                 {visibleClasses.length === 0 && <ThemedText themeColor="textSecondary">{t("examNoClasses")}</ThemedText>}
-                {visibleClasses.map((cls) => <Pressable key={cls.id} style={card} disabled={busy}
-                  accessibilityRole="button" onPress={() => openClass(cls)}>
-                  <View style={{ ...row, justifyContent: "space-between" }}>
-                    <ThemedText type="smallBold">{cls.name}</ThemedText>
-                    <Ionicons name="chevron-forward" size={20} color="#a5a9ae" />
-                  </View>
-                  <ThemedText type="small" themeColor="textSecondary">{t("examTerm", { year: cls.year, term: cls.term })}</ThemedText>
-                  <ThemedText type="small" themeColor="textSecondary">{t(cls.active ? "examActive" : "examInactive")}</ThemedText>
-                  {cls.academic_year_start != null && <ThemedText type="small" themeColor="textSecondary">
-                    {cls.academic_year_start}–{cls.academic_year_start + 1}
-                  </ThemedText>}
-                  {!manage && <>
-                    <ThemedText type="small" themeColor="textSecondary">{t("examProgress", { passed: cls.passed, total: cls.total })}</ThemedText>
-                    <View accessibilityRole="progressbar" accessibilityLabel={t("examProgress", { passed: cls.passed, total: cls.total })}
-                      accessibilityValue={{ min: 0, max: cls.total || 1, now: cls.passed }}
-                      style={{ height: 6, backgroundColor: "#34383c", borderRadius: 3 }}>
-                      <View style={{ height: 6, width: `${cls.total ? (100 * cls.passed) / cls.total : 0}%`, backgroundColor: "#4ecb8c", borderRadius: 3 }} />
+                {visibleClasses.map((cls) => <GlassCard key={cls.id}>
+                  <Pressable style={card} className="active:opacity-70" disabled={busy}
+                    accessibilityRole="button" onPress={() => openClass(cls)}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                      <View style={{ width: 40, height: 40, borderRadius: 12, alignItems: "center",
+                        justifyContent: "center", backgroundColor: theme.backgroundSelected }}>
+                        <Ionicons name="book-outline" size={20} color={theme.primary} />
+                      </View>
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <ThemedText type="smallBold">{cls.name}</ThemedText>
+                        <ThemedText type="small" themeColor="textSecondary">{t("examTerm", { year: cls.year, term: cls.term })}</ThemedText>
+                      </View>
+                      <Ionicons name="chevron-forward" size={18} color={theme.textSecondary} />
                     </View>
-                  </>}
-                </Pressable>)}
+                    <View style={row}>
+                      <View style={{ backgroundColor: theme.backgroundSelected, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 2 }}>
+                        <ThemedText type="small" style={{ color: cls.active ? theme.success : theme.textSecondary }}>
+                          {t(cls.active ? "examActive" : "examInactive")}
+                        </ThemedText>
+                      </View>
+                      {cls.academic_year_start != null && <ThemedText type="small" themeColor="textSecondary">
+                        {cls.academic_year_start}–{cls.academic_year_start + 1}
+                      </ThemedText>}
+                    </View>
+                    {!manage && <>
+                      <ThemedText type="small" themeColor="textSecondary">{t("examProgress", { passed: cls.passed, total: cls.total })}</ThemedText>
+                      <ProgressBar passed={cls.passed} total={cls.total} label={t("examProgress", { passed: cls.passed, total: cls.total })} />
+                    </>}
+                  </Pressable>
+                </GlassCard>)}
               </>}
             </>}
           </>}
 
           {selectedClass && !selectedPack && <>
-            <ThemedText type="subtitle">{selectedClass.name}</ThemedText>
-            <ThemedText type="small">{t("examTerm", { year: selectedClass.year, term: selectedClass.term })}</ThemedText>
-            {manage && selectedProgram?.academic_year_supported && <View style={card}>
-              <ThemedText type="smallBold">{t("examAcademicYear")}</ThemedText>
-              <Field value={academicYear} onChangeText={setAcademicYear} label={t("examAcademicYear")}
-                placeholder="2026" keyboardType="number-pad" maxLength={4} editable={!busy} />
-              <ThemedText type="small" themeColor="textSecondary">{validAcademicYear
-                ? `${academicYear}–${Number(academicYear) + 1}` : t("examAcademicYearHelp")}</ThemedText>
-              <Button title={t("examSaveAcademicYear")} disabled={busy || !validAcademicYear ||
-                Number(academicYear) === selectedClass.academic_year_start} onPress={() => run(async () => {
-                  try {
-                    const updated = await examsApi.updateClassAcademicYear(userId, selectedClass.id, { academic_year_start: Number(academicYear) })
-                    setSelectedClass(updated)
-                  } catch (err) {
-                    if (err.status === 409) throw new Error(t("examDuplicateClass"))
-                    throw err
-                  }
-                })} />
-            </View>}
+            <ThemedText type="small">{t("examTerm", { year: selectedClass.year, term: selectedClass.term })}
+              {selectedClass.academic_year_start != null ? ` · ${selectedClass.academic_year_start}–${selectedClass.academic_year_start + 1}` : ""}</ThemedText>
             {packs.length === 0 && <ThemedText>{t("examNoPacks")}</ThemedText>}
-            {packs.map((pack) => <Pressable key={pack.id} style={card} onPress={() => openPack(pack)}>
-              <ThemedText type="smallBold">{pack.name}</ThemedText>
-              <ThemedText type="small" themeColor="textSecondary">
-                {manage ? t(pack.published ? "examPublished" : "examDraft") : t("examProgress", { passed: pack.passed, total: pack.total })}
-              </ThemedText>
-              {!manage && <View style={{ height: 6, backgroundColor: "#34383c", borderRadius: 3 }}>
-                <View style={{ height: 6, width: `${pack.total ? (100 * pack.passed) / pack.total : 0}%`, backgroundColor: "#4ecb8c", borderRadius: 3 }} />
-              </View>}
-            </Pressable>)}
-            {manage && <View style={card}>
+            {manage && packs.length > 1 && <ThemedText type="small" themeColor="textSecondary">{t("examReorderHint")}</ThemedText>}
+            <SortableSection items={packs} enabled={manage && packs.length > 1 && !busy} onReorder={reorderPacks}
+              renderItem={(pack) => <GlassCard key={pack.id}>
+              <Pressable style={card} className="active:opacity-70"
+                accessibilityRole="button" onPress={() => openPack(pack)}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                  <View style={{ width: 40, height: 40, borderRadius: 12, alignItems: "center",
+                    justifyContent: "center", backgroundColor: theme.backgroundSelected }}>
+                    <Ionicons name="layers-outline" size={20} color={theme.primary} />
+                  </View>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <ThemedText type="smallBold">{pack.name}</ThemedText>
+                    <ThemedText type="small" themeColor="textSecondary">
+                      {manage ? t(pack.published ? "examPublished" : "examDraft") : t("examProgress", { passed: pack.passed, total: pack.total })}
+                    </ThemedText>
+                  </View>
+                  {manage && packs.length > 1 && <Ionicons name="reorder-three" size={22} color={theme.textSecondary} />}
+                  <Ionicons name="chevron-forward" size={18} color={theme.textSecondary} />
+                </View>
+                {!manage && <ProgressBar passed={pack.passed} total={pack.total}
+                  label={t("examProgress", { passed: pack.passed, total: pack.total })} />}
+              </Pressable>
+            </GlassCard>} />
+            {manage && <GlassCard style={card}>
               <ThemedText type="smallBold">{t("examAddPack")}</ThemedText>
+              <ThemedText type="small" themeColor="textSecondary">{t("examAddPackHelp")}</ThemedText>
+              <ThemedText type="smallBold">{t("examPackNameLabel")}</ThemedText>
               <Field value={packName} onChangeText={setPackName} placeholder={t("examPackName")} />
-              <Field value={order} onChangeText={setOrder} placeholder={t("examWeekOrder")} keyboardType="number-pad" />
-              <Button title={t("examCreate")} disabled={busy || !packName.trim()} onPress={() => run(async () => {
-                await examsApi.createPack(userId, selectedClass.id, { name: packName, sort_order: Number(order) })
+              <Button primary title={t("examCreate")} disabled={busy || !packName.trim()} onPress={() => run(async () => {
+                await examsApi.createPack(userId, selectedClass.id, { name: packName })
                 setPackName("")
                 await reloadPacks()
               })} />
-            </View>}
-            {manage && <View style={card}>
+            </GlassCard>}
+            {manage && <GlassCard style={card}>
               <ThemedText type="small" themeColor="textSecondary">{t("examDeleteClass")}</ThemedText>
               <Button danger title={t("examDeleteClassButton")} disabled={busy} onPress={() => confirmAction(t("examDeleteClass"), () => run(async () => {
                 await examsApi.deleteClass(userId, selectedClass.id)
                 setSelectedClass(null)
               }), t)} />
-            </View>}
+            </GlassCard>}
           </>}
 
           {selectedPack && manage && <>
-            <ThemedText type="subtitle">{selectedPack.name}</ThemedText>
             <ThemedText>{t(selectedPack.published ? "examPublished" : "examDraft")}</ThemedText>
-            {!selectedPack.published && <View style={card}>
+            {!selectedPack.published && <GlassCard style={card}>
               <ThemedText type="smallBold">{t("examGenerate")}</ThemedText>
               <ThemedText type="small">{t("examFilesHelp")}</ThemedText>
               <Button title={t("examPickFiles")} onPress={() => run(async () => {
@@ -377,36 +505,69 @@ function ExamsContent({ profile }) {
                 if (!result.canceled) setFiles(result.assets)
               })} />
               {files.map((file, index) => <ThemedText type="small" key={`${file.name}-${index}`}>{file.name}</ThemedText>)}
+              <ThemedText type="smallBold">{t("examPassword")}</ThemedText>
               <Field value={password} onChangeText={setPassword} placeholder={t("examPassword")} secureTextEntry />
-              <Field value={multipleChoice} onChangeText={setMultipleChoice} placeholder={t("examMultipleChoice")} keyboardType="number-pad" />
-              <Field value={trueFalse} onChangeText={setTrueFalse} placeholder={t("examTrueFalse")} keyboardType="number-pad" />
-              <Button title={t("examGenerate")} disabled={busy || !password || !files.length || files.length > 5} onPress={startGeneration} />
-            </View>}
+              <ThemedText type="smallBold">{t("examQuestionCount")}</ThemedText>
+              <Field value={genTotal} onChangeText={setGenTotal} placeholder="10" keyboardType="number-pad" maxLength={2} />
+              <ThemedText type="smallBold">{t("examKinds")}</ThemedText>
+              <ThemedText type="small" themeColor="textSecondary">{t("examKindsHelp")}</ThemedText>
+              <View style={row}>
+                {QUESTION_KINDS.map((kind) => <Choice key={kind} title={t(KIND_LABELS[kind])} selected={genKinds.includes(kind)}
+                  onPress={() => setGenKinds((current) => current.includes(kind) ? current.filter((item) => item !== kind) : [...current, kind])} />)}
+              </View>
+              <ThemedText type="smallBold">{t("examInstructions")}</ThemedText>
+              <Field value={instructions} onChangeText={setInstructions} placeholder={t("examInstructionsPlaceholder")}
+                multiline maxLength={2000} />
+              <Choice title={t("examDiagrams")} selected={diagrams} onPress={() => setDiagrams(!diagrams)} />
+              <Button primary title={t("examGenerate")} disabled={busy || !password || !validGeneration || !files.length || files.length > 5} onPress={startGeneration} />
+            </GlassCard>}
             <ThemedText type="smallBold">{t("examReview")}</ThemedText>
             {!selectedPack.published && <ThemedText type="small">{t("examReviewHint")}</ThemedText>}
             {questions.length === 0 && <ThemedText>{t("examNoQuestions")}</ThemedText>}
-            {questions.map((question, index) => <View style={card} key={question.id}>
-              <ThemedText type="small">{question.kind} · {question.difficulty}</ThemedText>
+            {questions.map((question, index) => <GlassCard style={card} key={question.id ?? question._key}>
+              <ThemedText type="small" themeColor="textSecondary">{index + 1} · {t(KIND_LABELS[question.kind] ?? "examKindSingle")}</ThemedText>
+              {!selectedPack.published && <View style={row}>
+                {QUESTION_KINDS.map((kind) => <Choice key={kind} title={t(KIND_LABELS[kind])} selected={question.kind === kind}
+                  onPress={() => changeKind(index, kind)} />)}
+              </View>}
               <View style={row}>
-                {["easy", "medium", "hard"].map((difficulty) => <Button key={difficulty}
-                  title={`${question.difficulty === difficulty ? "✓ " : ""}${t(`exam${difficulty[0].toUpperCase()}${difficulty.slice(1)}`)}`}
+                {["easy", "medium", "hard"].map((difficulty) => <Choice key={difficulty}
+                  title={t(`exam${difficulty[0].toUpperCase()}${difficulty.slice(1)}`)} selected={question.difficulty === difficulty}
                   disabled={selectedPack.published} onPress={() => updateQuestion(index, "difficulty", difficulty)} />)}
               </View>
               <Field value={question.prompt} onChangeText={(value) => updateQuestion(index, "prompt", value)} placeholder={t("examPrompt")} multiline editable={!selectedPack.published} />
-              {question.choices.map((choice, choiceIndex) => <View key={choiceIndex} style={row}>
-                <Button title={question.correct_index === choiceIndex ? "✓" : "○"} disabled={selectedPack.published}
-                  onPress={() => updateQuestion(index, "correct_index", choiceIndex)} />
+              <Diagram xml={question.diagram_svg} />
+              {!!question.diagram_svg && !selectedPack.published && <Button title={t("examRemoveDiagram")}
+                onPress={() => updateQuestion(index, "diagram_svg", null)} />}
+              {question.kind === "short_answer" ? <>
+                <ThemedText type="small" themeColor="textSecondary">{t("examAcceptedAnswers")}</ThemedText>
+                <Field value={(question.accepted_answers ?? []).join("\n")} multiline editable={!selectedPack.published}
+                  onChangeText={(value) => updateQuestion(index, "accepted_answers", value.split("\n"))}
+                  placeholder={t("examAcceptedAnswers")} />
+              </> : question.choices.map((choice, choiceIndex) => <View key={choiceIndex} style={row}>
+                <Button title={(question.kind === "multi_select" ? (question.correct_indexes ?? []).includes(choiceIndex)
+                  : question.correct_index === choiceIndex) ? "✓" : "○"} disabled={selectedPack.published}
+                  onPress={() => question.kind === "multi_select" ? toggleCorrect(index, choiceIndex)
+                    : updateQuestion(index, "correct_index", choiceIndex)} />
                 <View style={{ flex: 1 }}><Field value={choice} onChangeText={(value) => updateChoice(index, choiceIndex, value)}
-                  placeholder={t("examCorrectChoice")} multiline editable={!selectedPack.published} /></View>
+                  placeholder={t("examCorrectChoice")} multiline editable={!selectedPack.published && question.kind !== "true_false"} /></View>
+                {!selectedPack.published && question.kind !== "true_false" &&
+                  question.choices.length > (question.kind === "multi_select" ? 3 : 2) &&
+                  <Button danger title="✕" onPress={() => removeChoice(index, choiceIndex)} />}
               </View>)}
+              {!selectedPack.published && question.kind !== "short_answer" && question.kind !== "true_false" &&
+                question.choices.length < 6 && <Button title={t("examAddChoice")} onPress={() => addChoice(index)} />}
               <Field value={question.explanation} onChangeText={(value) => updateQuestion(index, "explanation", value)} placeholder={t("examExplanation")} multiline editable={!selectedPack.published} />
-            </View>)}
-            {!selectedPack.published && questions.length > 0 && <Button title={t("examSaveQuestions")} disabled={busy} onPress={() => run(async () => {
-              await examsApi.replaceQuestions(userId, selectedPack.id, questions.map(({ id, prompt, kind, difficulty, choices, correct_index, explanation }) =>
-                ({ id, prompt, kind, difficulty, choices, correct_index, explanation })))
+              {!selectedPack.published && <Button danger title={t("examRemoveQuestion")} onPress={() => removeQuestion(index)} />}
+            </GlassCard>)}
+            {!selectedPack.published && questions.length < 30 && <Button title={t("examAddQuestion")} onPress={addQuestion} />}
+            {!selectedPack.published && (questions.length > 0 || removedIds.length > 0) && <Button primary title={t("examSaveQuestions")} disabled={busy} onPress={() => run(async () => {
+              await examsApi.replaceQuestions(userId, selectedPack.id, questions.map(({ id, prompt, kind, difficulty, choices, correct_index, correct_indexes, accepted_answers, diagram_svg, explanation }) =>
+                              ({ id, prompt, kind, difficulty, choices, correct_index, correct_indexes,
+                                accepted_answers: (accepted_answers ?? []).filter((answer) => answer.trim()), diagram_svg, explanation })), removedIds)
               await reloadQuestions()
             })} />}
-            <Button title={t(selectedPack.published ? "examUnpublish" : "examPublish")} disabled={busy || !questions.length || reviewDirty} onPress={() => run(async () => {
+            <Button primary={!selectedPack.published} title={t(selectedPack.published ? "examUnpublish" : "examPublish")} disabled={busy || !questions.length || reviewDirty} onPress={() => run(async () => {
               const next = await examsApi.publish(userId, selectedPack.id, !selectedPack.published)
               setSelectedPack(next)
             })} />
@@ -418,36 +579,50 @@ function ExamsContent({ profile }) {
           </>}
 
           {selectedPack && !manage && <>
-            <ThemedText type="subtitle">{selectedPack.name}</ThemedText>
-            {complete && <View style={{ ...card, alignItems: "center", borderColor: "#4ecb8c" }}>
-              <Ionicons name="trophy" size={60} color="#efc663" />
+            {complete && <GlassCard style={{ ...card, alignItems: "center", borderColor: theme.success }}>
+              <Ionicons name="trophy" size={60} color={theme.warning} />
               <ThemedText type="subtitle">{t("examComplete")}</ThemedText>
               <ThemedText>{t("examCompleteHint")}</ThemedText>
-            </View>}
-            {!selectedQuestion ? <ThemedText>{t("examNoQuestions")}</ThemedText> : <View style={card}>
-              <ThemedText type="small">{questionIndex + 1} / {questions.length} · {selectedQuestion.difficulty}</ThemedText>
+            </GlassCard>}
+            {!selectedQuestion ? <ThemedText>{t("examNoQuestions")}</ThemedText> : <GlassCard style={card}>
+              <ThemedText type="small" themeColor="textSecondary">{questionIndex + 1} / {questions.length} · {selectedQuestion.difficulty}</ThemedText>
               <ThemedText type="smallBold">{selectedQuestion.prompt}</ThemedText>
-              {selectedQuestion.choices.map((choice, index) =>
-                <Button key={index} title={choice} disabled={busy || !!answer} onPress={() => submitAnswer(index)} />)}
+              <Diagram xml={selectedQuestion.diagram_svg} />
+              {selectedQuestion.kind === "short_answer" ? <>
+                <Field value={typed} onChangeText={setTyped} placeholder={t("examTypeAnswer")} editable={!busy && !answer}
+                  maxLength={500} />
+                <Button primary title={t("examCheck")} disabled={busy || !!answer || !typed.trim()}
+                  onPress={() => submitAnswer({ text: typed })} />
+              </> : selectedQuestion.kind === "multi_select" ? <>
+                <ThemedText type="small" themeColor="textSecondary">{t("examSelectAll")}</ThemedText>
+                {selectedQuestion.choices.map((choice, index) => <Choice key={index} title={choice} selected={picked.includes(index)}
+                  disabled={busy || !!answer}
+                  onPress={() => setPicked((current) => current.includes(index) ? current.filter((value) => value !== index) : [...current, index])} />)}
+                <Button primary title={t("examCheck")} disabled={busy || !!answer || picked.length === 0}
+                  onPress={() => submitAnswer({ choice_indexes: picked })} />
+              </> : selectedQuestion.choices.map((choice, index) =>
+                <Button key={index} title={choice} alignStart disabled={busy || !!answer} onPress={() => submitAnswer({ choice_index: index })} />)}
               {answer && <>
-                <ThemedText style={{ color: answer.correct ? "#4ecb8c" : "#ef8d99" }}>
+                <ThemedText style={{ color: answer.correct ? theme.success : theme.error }}>
                   {t(answer.correct ? "examCorrect" : "examIncorrect")}
                 </ThemedText>
+                {!answer.correct && selectedQuestion.kind === "short_answer" && answer.accepted_answers?.length > 0 &&
+                  <ThemedText type="small">{t("examAcceptedAnswers")}: {answer.accepted_answers.join(", ")}</ThemedText>}
                 <ThemedText>{answer.explanation}</ThemedText>
-                <Button title={t(answer.correct ? "examContinue" : "examTryAgain")} onPress={() => {
+                <Button primary title={t(answer.correct ? "examContinue" : "examTryAgain")} onPress={() => {
                   if (answer.correct && questionIndex < questions.length - 1) setQuestionIndex(questionIndex + 1)
-                  setAnswer(null)
+                  resetAnswer()
                 }} />
               </>}
               <View style={row}>
                 {questions.map((question, index) => <Button key={question.id}
                   title={`${question.passed ? "✓" : ""}${index + 1}`}
-                  onPress={() => { setQuestionIndex(index); setAnswer(null) }} />)}
+                  onPress={() => { setQuestionIndex(index); resetAnswer() }} />)}
               </View>
-            </View>}
+            </GlassCard>}
           </>}
         </ScrollView>
       </SafeAreaView>
-    </View>
+    </GestureHandlerRootView>
   )
 }

@@ -79,13 +79,14 @@ const styles = StyleSheet.create({
   },
 })
 
-export function GlassCircleButton({ onPress, icon, accessibilityLabel }) {
+export function GlassCircleButton({ onPress, icon, accessibilityLabel, disabled = false }) {
   const theme = useTheme()
   const circle = [
     styles.circle,
     {
       borderColor: theme.glassBorder,
       backgroundColor: theme.glass,
+      opacity: disabled ? 0.5 : 1,
     },
   ]
   const glyph = <Ionicons name={icon} size={20} color={theme.text} />
@@ -93,9 +94,11 @@ export function GlassCircleButton({ onPress, icon, accessibilityLabel }) {
   const button = (
     <Pressable
       onPress={onPress}
+      disabled={disabled}
       hitSlop={8}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ disabled }}
       className="active:opacity-70"
       style={[
         StyleSheet.absoluteFill,
@@ -124,6 +127,58 @@ export function GlassCircleButton({ onPress, icon, accessibilityLabel }) {
   }
 
   return <View style={circle}>{button}</View>
+}
+
+export function GlassButton({
+  children,
+  onPress,
+  disabled = false,
+  tint,
+  style,
+  accessibilityRole = "button",
+  accessibilityState,
+}) {
+  const theme = useTheme()
+  const native = GlassView && isLiquidGlassAvailable()
+  return (
+    <View
+      style={[
+        {
+          borderRadius: 16,
+          overflow: "hidden",
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: tint ?? theme.glassBorder,
+          backgroundColor: tint ? `${tint}33` : theme.glass,
+          opacity: disabled ? 0.5 : 1,
+          flexShrink: 1,
+        },
+        style,
+      ]}
+    >
+      {native && (
+        <GlassView
+          glassEffectStyle="regular"
+          isInteractive
+          style={[StyleSheet.absoluteFill, { backgroundColor: "transparent" }]}
+        />
+      )}
+      <Pressable
+        onPress={onPress}
+        disabled={disabled}
+        accessibilityRole={accessibilityRole}
+        accessibilityState={{ disabled, ...accessibilityState }}
+        className="active:opacity-70"
+        style={{
+          paddingHorizontal: 16,
+          paddingVertical: 12,
+          minHeight: 44,
+          justifyContent: "center",
+        }}
+      >
+        {children}
+      </Pressable>
+    </View>
+  )
 }
 
 export function GlassBackButton({ onPress }) {

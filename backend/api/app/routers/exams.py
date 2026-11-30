@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -16,9 +16,13 @@ from app.academic import academic_year_start
 from app.audience import moderator_scope
 from app.db import get_db
 from app.deps import get_current_user, require_news_manager
+from app.exam_diagrams import sanitize_svg
 from app.exam_generation import extract_material, generate_questions
 from app.exam_models import ExamClass, ExamGenerationLog, ExamPack, ExamPass, ExamQuestion, ExamStreak, ExamStudyDay
-from app.exam_schemas import ExamAnswerIn, ExamClassAcademicYear, ExamClassIn, ExamClassSchedule, ExamGenerateIn, ExamPackIn, ExamQuestionIn, ExamQuestionReview
+from app.exam_schemas import (
+    LEGACY_KINDS, QUESTION_KINDS, ExamAnswerIn, ExamAutoGenerateIn, ExamClassIn,
+    ExamGenerateIn, ExamPackIn, ExamQuestionIn, ExamQuestionReview, normalize_answer,
+)
 from app.exam_streak import current_streak, expire_program_streaks, expire_user_streak
 from app.models import Institution, Program, User
 
@@ -67,6 +71,14 @@ def visible_pack(db: Session, user: User, pack_id: int, manage: bool = False, lo
     return pack
 
 
+def stored_fields(question: ExamQuestionIn) -> dict:
+    answers = question.accepted_answers if question.kind == "short_answer" else question.correct_indexes
+    return {"prompt": question.prompt, "kind": question.kind, "difficulty": question.difficulty,
+            "choices_json": json.dumps(question.choices), "correct_index": question.correct_index,
+            "answers_json": json.dumps(answers) if answers else None,
+            "diagram_svg": sanitize_svg(question.diagram_svg), "explanation": question.explanation}
+
+
 def question_data(question: ExamQuestion, review: bool = False) -> dict:
     result = {
         "id": question.id,
@@ -74,9 +86,13 @@ def question_data(question: ExamQuestion, review: bool = False) -> dict:
         "kind": question.kind,
         "difficulty": question.difficulty,
         "choices": json.loads(question.choices_json),
+        "diagram_svg": question.diagram_svg,
     }
     if review:
-        result.update(correct_index=question.correct_index, explanation=question.explanation)
+        answers = json.loads(question.answers_json) if question.answers_json else []
+        result.update(correct_index=question.correct_index, explanation=question.explanation,
+                      correct_indexes=answers if question.kind == "multi_select" else [],
+                      accepted_answers=answers if question.kind == "short_answer" else [])
     return result
 
 
@@ -100,7 +116,7 @@ def question_snapshot(db: Session, pack_id: int) -> list:
     return db.execute(select(
         ExamQuestion.id, ExamQuestion.prompt, ExamQuestion.kind, ExamQuestion.difficulty,
         ExamQuestion.choices_json, ExamQuestion.correct_index, ExamQuestion.explanation,
-        ExamQuestion.sort_order,
+        ExamQuestion.answers_json, ExamQuestion.diagram_svg, ExamQuestion.sort_order,
     ).where(ExamQuestion.pack_id == pack_id).order_by(ExamQuestion.id)).all()
 
 
@@ -171,33 +187,10 @@ def create_class(data: ExamClassIn, user: User = Depends(require_news_manager), 
 
 
 @router.put("/classes/{class_id}/schedule")
-def update_class_schedule(class_id: int, data: ExamClassSchedule,
-                          user: User = Depends(require_news_manager), db: Session = Depends(get_db)):
-    cls = managed_class(db, user, class_id)
-    cls.start_date = data.start_date
-    cls.end_date = data.end_date
-    cls.academic_year_start = academic_year_start(data.start_date)
-    try:
-        db.commit()
-    except IntegrityError as error:
-        db.rollback()
-        raise HTTPException(409, "Class already exists") from error
-    return class_data(cls, datetime.now(timezone.utc).date())
-
-
 @router.put("/classes/{class_id}/academic-year")
-def update_class_academic_year(class_id: int, data: ExamClassAcademicYear,
-                               user: User = Depends(require_news_manager), db: Session = Depends(get_db)):
-    cls = managed_class(db, user, class_id)
-    cls.academic_year_start = data.academic_year_start
-    cls.start_date = date(data.academic_year_start, 9, 1) if cls.term == 1 else date(data.academic_year_start + 1, 1, 1)
-    cls.end_date = date(data.academic_year_start, 12, 31) if cls.term == 1 else date(data.academic_year_start + 1, 8, 31)
-    try:
-        db.commit()
-    except IntegrityError as error:
-        db.rollback()
-        raise HTTPException(409, "Class already exists") from error
-    return class_data(cls, datetime.now(timezone.utc).date())
+def class_dates_are_fixed(class_id: int, user: User = Depends(require_news_manager), db: Session = Depends(get_db)):
+    managed_class(db, user, class_id)
+    raise HTTPException(409, "The academic year is set when the class is created and cannot be changed")
 
 
 @router.delete("/classes/{class_id}", status_code=204)
@@ -235,7 +228,12 @@ def list_packs(class_id: int, manage: bool = False, user: User = Depends(get_cur
 @router.post("/classes/{class_id}/packs", status_code=201)
 def create_pack(class_id: int, data: ExamPackIn, user: User = Depends(require_news_manager), db: Session = Depends(get_db)):
     managed_class(db, user, class_id)
-    pack = ExamPack(class_id=class_id, **data.model_dump())
+    values = data.model_dump()
+    if data.sort_order is None:
+        # New packs go first; the rest shift down so the order stays explicit.
+        db.execute(update(ExamPack).where(ExamPack.class_id == class_id).values(sort_order=ExamPack.sort_order + 1))
+        values["sort_order"] = 0
+    pack = ExamPack(class_id=class_id, **values)
     db.add(pack)
     try:
         db.commit()
@@ -244,6 +242,19 @@ def create_pack(class_id: int, data: ExamPackIn, user: User = Depends(require_ne
         raise HTTPException(409, "Pack already exists") from error
     db.refresh(pack)
     return pack_data(pack)
+
+
+@router.put("/classes/{class_id}/packs/order")
+def reorder_packs(class_id: int, pack_ids: list[int], user: User = Depends(require_news_manager), db: Session = Depends(get_db)):
+    managed_class(db, user, class_id)
+    packs = {pack.id: pack for pack in db.scalars(
+        select(ExamPack).where(ExamPack.class_id == class_id).order_by(ExamPack.id).with_for_update()).all()}
+    if len(pack_ids) != len(set(pack_ids)) or set(pack_ids) != set(packs):
+        raise HTTPException(409, "Packs changed; reload the class before reordering")
+    for order, pack_id in enumerate(pack_ids):
+        packs[pack_id].sort_order = order
+    db.commit()
+    return {"count": len(pack_ids)}
 
 
 @router.delete("/packs/{pack_id}", status_code=204)
@@ -257,39 +268,47 @@ def delete_pack(pack_id: int, user: User = Depends(require_news_manager), db: Se
 
 
 @router.get("/packs/{pack_id}/questions")
-def list_questions(pack_id: int, manage: bool = False, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def list_questions(pack_id: int, manage: bool = False, v: int = 1, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     visible_pack(db, user, pack_id, manage)
-    questions = db.scalars(select(ExamQuestion).where(ExamQuestion.pack_id == pack_id)
-                           .order_by(ExamQuestion.sort_order, ExamQuestion.id)).all()
+    query = select(ExamQuestion).where(ExamQuestion.pack_id == pack_id)
+    if v < 2:
+        # Older app versions cannot render the newer question types.
+        query = query.where(ExamQuestion.kind.in_(LEGACY_KINDS))
+    questions = db.scalars(query.order_by(ExamQuestion.sort_order, ExamQuestion.id)).all()
     passed = set(db.scalars(select(ExamPass.question_id).where(ExamPass.user_id == user.id)).all())
     return [{**question_data(question, manage), "passed": question.id in passed} for question in questions]
 
 
 @router.put("/packs/{pack_id}/questions")
-def replace_questions(pack_id: int, questions: list[ExamQuestionReview], user: User = Depends(require_news_manager), db: Session = Depends(get_db)):
+def replace_questions(pack_id: int, questions: list[ExamQuestionReview], delete: str = "", user: User = Depends(require_news_manager), db: Session = Depends(get_db)):
     pack = visible_pack(db, user, pack_id, manage=True, lock=True)
     if pack.published:
         raise HTTPException(409, "Unpublish the pack before editing questions")
     if len(questions) > 30:
         raise HTTPException(422, "At most 30 questions are allowed")
+    try:
+        removed = {int(item) for item in delete.split(",") if item}
+    except ValueError as error:
+        raise HTTPException(422, "Invalid delete list") from error
     existing = {question.id: question for question in db.scalars(
         select(ExamQuestion).where(ExamQuestion.pack_id == pack_id)
     ).all()}
-    if len(questions) != len(existing) or {question.id for question in questions} != set(existing):
+    kept = [question.id for question in questions if question.id is not None]
+    if len(kept) != len(set(kept)) or set(kept) & removed or set(kept) | removed != set(existing):
         raise HTTPException(409, "Questions changed; reload the pack before saving")
+    for question_id in removed:
+        db.delete(existing[question_id])
     for order, question in enumerate(questions):
+        values = stored_fields(question)
+        if question.id is None:
+            db.add(ExamQuestion(pack_id=pack_id, sort_order=order, **values))
+            continue
         stored = existing[question.id]
-        choices_json = json.dumps(question.choices)
-        if (stored.prompt, stored.kind, stored.choices_json, stored.correct_index) != (
-            question.prompt, question.kind, choices_json, question.correct_index
-        ):
+        keys = ("prompt", "kind", "choices_json", "correct_index", "answers_json")
+        if any(getattr(stored, key) != values[key] for key in keys):
             db.query(ExamPass).filter(ExamPass.question_id == stored.id).delete(synchronize_session=False)
-        stored.prompt = question.prompt
-        stored.kind = question.kind
-        stored.difficulty = question.difficulty
-        stored.choices_json = choices_json
-        stored.correct_index = question.correct_index
-        stored.explanation = question.explanation
+        for key, value in values.items():
+            setattr(stored, key, value)
         stored.sort_order = order
     db.commit()
     return {"count": len(questions)}
@@ -302,6 +321,10 @@ async def generate_pack(
     password: str = Form(),
     multiple_choice: int = Form(default=0),
     true_false: int = Form(default=0),
+    total: int = Form(default=0),
+    kinds: str = Form(default=""),
+    instructions: str = Form(default=""),
+    diagrams: bool = Form(default=True),
     user: User = Depends(require_news_manager),
     db: Session = Depends(get_db),
 ):
@@ -329,12 +352,24 @@ async def generate_pack(
         acquired = generation_lock.acquire(blocking=False)
         if not acquired:
             raise HTTPException(429, "Another generation is already running")
-        try:
-            request = ExamGenerateIn(multiple_choice=multiple_choice, true_false=true_false)
-        except ValidationError as error:
-            raise HTTPException(422, "Select between 1 and 30 questions") from error
+        auto = None
+        if total > 0:
+            try:
+                auto_request = ExamAutoGenerateIn(
+                    total=total, kinds=[kind for kind in kinds.split(",") if kind] or list(QUESTION_KINDS),
+                    instructions=instructions, diagrams=diagrams)
+            except ValidationError as error:
+                raise HTTPException(422, "Select between 1 and 30 questions of valid types") from error
+            auto = auto_request.model_dump()
+            expected_total = auto_request.total
+        else:
+            try:
+                request = ExamGenerateIn(multiple_choice=multiple_choice, true_false=true_false)
+            except ValidationError as error:
+                raise HTTPException(422, "Select between 1 and 30 questions") from error
+            expected_total = request.multiple_choice + request.true_false
         material = await extract_material(files)
-        result = await run_in_threadpool(generate_questions, material, request.model_dump())
+        result = await run_in_threadpool(generate_questions, material, None if auto else request.model_dump(), auto)
         usage = result.get("usage") or {}
         if not isinstance(usage, dict):
             raise HTTPException(502, "Grok returned invalid usage information")
@@ -350,14 +385,18 @@ async def generate_pack(
             generated = json.loads(result["choices"][0]["message"]["content"])["questions"]
             if not isinstance(generated, list):
                 raise ValueError("Expected an array")
-            if len(generated) != request.multiple_choice + request.true_false:
+            if len(generated) != expected_total:
                 raise ValueError("Wrong question count")
             questions = [ExamQuestionIn.model_validate(item) for item in generated]
         except (KeyError, IndexError, TypeError, ValueError, ValidationError) as error:
             raise HTTPException(502, "Grok returned invalid questions; please retry") from error
-        counts = request.model_dump()
-        if any(sum(q.kind == kind for q in questions) != count for kind, count in counts.items()):
-            raise HTTPException(502, "Grok returned the wrong number or types of questions")
+        if auto:
+            if any(question.kind not in auto["kinds"] for question in questions):
+                raise HTTPException(502, "Grok used a question type that was not selected; please retry")
+        else:
+            counts = request.model_dump()
+            if any(sum(q.kind == kind for q in questions) != count for kind, count in counts.items()):
+                raise HTTPException(502, "Grok returned the wrong number or types of questions")
         minimum_hard = 2 if len(questions) >= 3 else 1
         if sum(question.difficulty == "hard" for question in questions) < minimum_hard:
             raise HTTPException(502, "Grok did not include enough hard questions; please retry")
@@ -368,10 +407,10 @@ async def generate_pack(
             raise HTTPException(409, "Questions changed during generation; generated questions were not saved")
         db.query(ExamQuestion).filter(ExamQuestion.pack_id == pack_id).delete(synchronize_session=False)
         for order, question in enumerate(questions):
-            db.add(ExamQuestion(pack_id=pack_id, prompt=question.prompt, kind=question.kind,
-                                difficulty=question.difficulty, choices_json=json.dumps(question.choices),
-                                correct_index=question.correct_index, explanation=question.explanation,
-                                sort_order=order))
+            values = stored_fields(question)
+            if not (auto and auto["diagrams"]):
+                values["diagram_svg"] = None
+            db.add(ExamQuestion(pack_id=pack_id, sort_order=order, **values))
         log.status = "success"
         db.commit()
         return {"count": len(questions)}
@@ -427,9 +466,19 @@ def answer_question(question_id: int, answer: ExamAnswerIn, user: User = Depends
     if question is None:
         raise HTTPException(404, "Question not found")
     choices = json.loads(question.choices_json)
-    if answer.choice_index >= len(choices):
-        raise HTTPException(422, "Invalid choice")
-    correct = answer.choice_index == question.correct_index
+    stored_answers = json.loads(question.answers_json) if question.answers_json else []
+    if question.kind == "short_answer":
+        if answer.text is None or not answer.text.strip():
+            raise HTTPException(422, "Enter an answer")
+        correct = normalize_answer(answer.text) in {normalize_answer(item) for item in stored_answers}
+    elif question.kind == "multi_select":
+        if answer.choice_indexes is None or any(not 0 <= index < len(choices) for index in answer.choice_indexes):
+            raise HTTPException(422, "Invalid choice")
+        correct = set(answer.choice_indexes) == set(stored_answers)
+    else:
+        if answer.choice_index is None or answer.choice_index >= len(choices):
+            raise HTTPException(422, "Invalid choice")
+        correct = answer.choice_index == question.correct_index
     if correct:
         now = datetime.now(timezone.utc)
         db.execute(insert(ExamStreak).values(user_id=user.id, count=0)
@@ -443,4 +492,6 @@ def answer_question(question_id: int, answer: ExamAnswerIn, user: User = Depends
         db.execute(insert(ExamStudyDay).values(user_id=user.id, day=now.date())
                    .on_conflict_do_nothing(index_elements=["user_id", "day"]))
         db.commit()
-    return {"correct": correct, "correct_index": question.correct_index, "explanation": question.explanation}
+    return {"correct": correct, "correct_index": question.correct_index, "explanation": question.explanation,
+            "correct_indexes": stored_answers if question.kind == "multi_select" else [],
+            "accepted_answers": stored_answers if question.kind == "short_answer" else []}
