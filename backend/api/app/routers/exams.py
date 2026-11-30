@@ -17,7 +17,7 @@ from app.audience import moderator_scope
 from app.db import get_db
 from app.deps import get_current_user, require_news_manager
 from app.exam_diagrams import sanitize_svg
-from app.exam_generation import extract_material, generate_questions
+from app.exam_generation import DEFAULT_GEMINI_MODEL, extract_material, generate_questions
 from app.exam_models import ExamClass, ExamGenerationLog, ExamPack, ExamPass, ExamQuestion, ExamStreak, ExamStudyDay
 from app.exam_schemas import (
     LEGACY_KINDS, QUESTION_KINDS, ExamAnswerIn, ExamAutoGenerateIn, ExamClassIn,
@@ -332,7 +332,7 @@ async def generate_pack(
     if pack.published:
         raise HTTPException(409, "Unpublish the pack before generating questions")
     original_questions = question_snapshot(db, pack_id)
-    log = ExamGenerationLog(user_id=user.id, model=os.getenv("XAI_MODEL", "grok-4.3"), status="started")
+    log = ExamGenerationLog(user_id=user.id, model=os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL), status="started")
     db.add(log)
     db.commit()
     acquired = False
@@ -370,36 +370,39 @@ async def generate_pack(
             expected_total = request.multiple_choice + request.true_false
         material = await extract_material(files)
         result = await run_in_threadpool(generate_questions, material, None if auto else request.model_dump(), auto)
-        usage = result.get("usage") or {}
+        usage = result.get("usage", {})
         if not isinstance(usage, dict):
-            raise HTTPException(502, "Grok returned invalid usage information")
-        details = usage.get("completion_tokens_details") or {}
-        if not isinstance(details, dict):
-            raise HTTPException(502, "Grok returned invalid usage information")
-        values = [usage.get("prompt_tokens"), usage.get("completion_tokens"),
-                  details.get("reasoning_tokens"), usage.get("total_tokens")]
+            raise HTTPException(502, "Gemini returned invalid usage information")
+        values = [usage.get("total_input_tokens"), usage.get("total_output_tokens"),
+                  usage.get("total_thought_tokens"), usage.get("total_tokens")]
         if any(value is not None and (type(value) is not int or value < 0 or value > 2_147_483_647) for value in values):
-            raise HTTPException(502, "Grok returned invalid usage information")
+            raise HTTPException(502, "Gemini returned invalid usage information")
         log.input_tokens, log.output_tokens, log.reasoning_tokens, log.total_tokens = values
         try:
-            generated = json.loads(result["choices"][0]["message"]["content"])["questions"]
+            if result["status"] != "completed" or not isinstance(result["steps"], list):
+                raise ValueError("Interaction was not completed")
+            outputs = [part["text"] for step in result["steps"] if step["type"] == "model_output"
+                       for part in step["content"] if part["type"] == "text"]
+            if not outputs or any(not isinstance(text, str) for text in outputs):
+                raise ValueError("Missing text output")
+            generated = json.loads("".join(outputs))["questions"]
             if not isinstance(generated, list):
                 raise ValueError("Expected an array")
             if len(generated) != expected_total:
                 raise ValueError("Wrong question count")
             questions = [ExamQuestionIn.model_validate(item) for item in generated]
         except (KeyError, IndexError, TypeError, ValueError, ValidationError) as error:
-            raise HTTPException(502, "Grok returned invalid questions; please retry") from error
+            raise HTTPException(502, "Gemini returned invalid or incomplete questions; please retry") from error
         if auto:
             if any(question.kind not in auto["kinds"] for question in questions):
-                raise HTTPException(502, "Grok used a question type that was not selected; please retry")
+                raise HTTPException(502, "Gemini used a question type that was not selected; please retry")
         else:
             counts = request.model_dump()
             if any(sum(q.kind == kind for q in questions) != count for kind, count in counts.items()):
-                raise HTTPException(502, "Grok returned the wrong number or types of questions")
+                raise HTTPException(502, "Gemini returned the wrong number or types of questions")
         minimum_hard = 2 if len(questions) >= 3 else 1
         if sum(question.difficulty == "hard" for question in questions) < minimum_hard:
-            raise HTTPException(502, "Grok did not include enough hard questions; please retry")
+            raise HTTPException(502, "Gemini did not include enough hard questions; please retry")
         pack = visible_pack(db, user, pack_id, manage=True, lock=True)
         if pack.published:
             raise HTTPException(409, "The pack was published during generation; generated questions were not saved")

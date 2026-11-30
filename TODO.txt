@@ -1,9 +1,3 @@
-find moderators for news
+test exams
 
-app previews + screenshots
-
-delete home button colors in compose
-
-move news tab to news button on the home page
-
-make custom links smaller
+schedule parse so next class is visible

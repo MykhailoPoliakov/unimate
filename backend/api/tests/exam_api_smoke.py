@@ -1,4 +1,5 @@
 """Exercise the API on a disposable in-memory database, never on a server database."""
+import base64
 import json
 import io
 import importlib.util
@@ -6,6 +7,7 @@ import os
 import sys
 import types
 import unittest
+import urllib.error
 import uuid
 import zipfile
 from datetime import date, datetime, timedelta, timezone
@@ -47,12 +49,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from pypdf import PdfWriter  # noqa: E402
 
 from app.exam_models import ExamGenerationLog, ExamPack, ExamPass, ExamQuestion, ExamStreak  # noqa: E402
 from app.academic import academic_year_start  # noqa: E402
 from app.exam_generation import extract_file, generate_questions  # noqa: E402
 from app.models import Institution, Program, Social, SocialTranslation, User  # noqa: E402
 from app.routers import exams, users  # noqa: E402
+
+
+def gemini_response(questions, usage=None):
+    return {"status": "completed", "steps": [{"type": "model_output", "content": [
+        {"type": "text", "text": json.dumps({"questions": questions})},
+    ]}], "usage": usage or {}}
 
 
 class ExamApiTests(unittest.TestCase):
@@ -83,7 +92,7 @@ class ExamApiTests(unittest.TestCase):
         app.include_router(exams.router)
         app.include_router(users.router)
         self.client = TestClient(app)
-        self.env = patch.dict(os.environ, {"EXAM_AI_PASSWORD": "test-password", "XAI_API_KEY": "test-key"})
+        self.env = patch.dict(os.environ, {"EXAM_AI_PASSWORD": "test-password", "GEMINI_API_KEY": "test-key"})
         self.env.start()
 
     def tearDown(self):
@@ -223,15 +232,12 @@ class ExamApiTests(unittest.TestCase):
         self.assertEqual(self.request("POST", "/exams/classes", self.limited, json={
             "program_id": self.program_id, "year": 1, "term": 1, "name": "Other",
         }).status_code, 404)
-        generated = {
-            "choices": [{"message": {"content": json.dumps({"questions": [{
+        generated = gemini_response([{
                 "prompt": "Which command lists files?", "kind": "multiple_choice",
                 "difficulty": "hard", "choices": ["ls", "cd"], "correct_index": 0,
                 "explanation": "ls lists files.",
-            }]})}}],
-            "usage": {"prompt_tokens": 12, "completion_tokens": 9, "total_tokens": 25,
-                      "completion_tokens_details": {"reasoning_tokens": 4}},
-        }
+            }], {"total_input_tokens": 12, "total_output_tokens": 9, "total_tokens": 25,
+                 "total_thought_tokens": 4})
         data = {"password": "test-password", "multiple_choice": "1", "true_false": "0"}
         files = [("files", ("week.txt", b"ls lists files", "text/plain"))]
         with patch.object(exams, "generate_questions", return_value=generated) as generate:
@@ -291,7 +297,7 @@ class ExamApiTests(unittest.TestCase):
              "correct_index": 1, "explanation": "no",
              "diagram_svg": '<svg viewBox="0 0 1 1"><script>alert(1)</script></svg>'},
         ]
-        generated = {"choices": [{"message": {"content": json.dumps({"questions": questions})}}], "usage": {}}
+        generated = gemini_response(questions)
         data = {"password": "test-password", "total": "3", "kinds": "multi_select,short_answer,true_false",
                 "instructions": "Skip Python", "diagrams": "true"}
         files = [("files", ("week.txt", b"material", "text/plain"))]
@@ -375,10 +381,7 @@ class ExamApiTests(unittest.TestCase):
             db.add(ExamQuestion(pack_id=pack, prompt="Existing", kind="true_false", difficulty="hard",
                                 choices_json='["Yes", "No"]', correct_index=0, explanation="Yes"))
             db.commit()
-        generated = {
-            "choices": [{"message": {"content": '{"questions": []}'}}],
-            "usage": {"prompt_tokens": 7, "completion_tokens": 3},
-        }
+        generated = gemini_response([], {"total_input_tokens": 7, "total_output_tokens": 3})
         with patch.object(exams, "generate_questions", return_value=generated):
             response = self.request("POST", f"/exams/packs/{pack}/generate", self.moderator,
                                     data={"password": "test-password", "multiple_choice": "1", "true_false": "0"},
@@ -395,19 +398,18 @@ class ExamApiTests(unittest.TestCase):
         document = io.BytesIO()
         with zipfile.ZipFile(document, "w") as archive:
             archive.writestr("word/document.xml", '<w:document xmlns:w="urn:test"><w:t>Document lesson</w:t></w:document>')
-        generated = {
-            "choices": [{"message": {"content": json.dumps({"questions": [{
+        generated = gemini_response([{
                 "prompt": "Question?", "kind": "true_false", "difficulty": "hard",
                 "choices": ["True", "False"], "correct_index": 0, "explanation": "True.",
-            }]})}}],
-            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
-        }
+            }], {"total_input_tokens": 1, "total_output_tokens": 1})
         data = {"password": "test-password", "multiple_choice": "0", "true_false": "1"}
         with patch.object(exams, "generate_questions", return_value=generated) as generate:
             response = self.request("POST", f"/exams/packs/{pack}/generate", self.moderator, data=data,
                                     files=[("files", ("lesson.docx", document.getvalue(), "application/octet-stream"))])
             self.assertEqual(response.status_code, 200, response.text)
-            self.assertIn("Document lesson", generate.call_args.args[0])
+            part = generate.call_args.args[0][0]
+            self.assertEqual(part["mime_type"], "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+            self.assertEqual(base64.b64decode(part["data"]), document.getvalue())
             response = self.request("POST", f"/exams/packs/{pack}/generate", self.moderator, data=data,
                                     files=[("files", ("lesson.exe", b"not material", "application/octet-stream"))])
             self.assertEqual(response.status_code, 422, response.text)
@@ -420,17 +422,82 @@ class ExamApiTests(unittest.TestCase):
             archive.writestr("ppt/slides/slide2.xml", '<a:p xmlns:a="urn:test"><a:t>second</a:t></a:p>')
         self.assertEqual(extract_file(presentation.getvalue(), ".pptx"), "second\ntenth")
 
-    def test_xai_request_uses_current_model_and_bounded_output(self):
-        response = io.BytesIO(b'{"choices": [], "usage": {"prompt_tokens": 2}}')
-        with patch.dict(os.environ, {"XAI_API_KEY": "test-key", "XAI_MODEL": "grok-4.3"}), \
+    def test_gemini_request_uses_stateless_structured_output(self):
+        response = io.BytesIO(json.dumps(gemini_response([], {"total_input_tokens": 2})).encode())
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "GEMINI_MODEL": "gemini-4-hydrogen"}), \
              patch("app.exam_generation.urllib.request.urlopen", return_value=response) as urlopen:
-            result = generate_questions("Example", {"multiple_choice": 1, "true_false": 0})
+            result = generate_questions([{"type": "text", "text": "Example"}], {"multiple_choice": 1, "true_false": 0})
         request = urlopen.call_args.args[0]
         payload = json.loads(request.data)
-        self.assertEqual(request.full_url, "https://api.x.ai/v1/chat/completions")
-        self.assertEqual((payload["model"], payload["reasoning_effort"], payload["max_tokens"]),
-                         ("grok-4.3", "none", 6000))
-        self.assertEqual(result["usage"]["prompt_tokens"], 2)
+        self.assertEqual(request.full_url, "https://generativelanguage.googleapis.com/v1beta/interactions")
+        self.assertEqual(request.get_header("X-goog-api-key"), "test-key")
+        self.assertEqual(request.get_header("Api-revision"), "2026-05-20")
+        self.assertEqual(payload["model"], "gemini-4-hydrogen")
+        self.assertFalse(payload["store"])
+        self.assertEqual(payload["input"][-1], {"type": "text", "text": "Example"})
+        self.assertEqual(payload["response_format"]["mime_type"], "application/json")
+        self.assertEqual(payload["generation_config"]["max_output_tokens"], 32768)
+        self.assertEqual(result["usage"]["total_input_tokens"], 2)
+
+    def test_gemini_receives_image_only_pdf_and_saves_generated_questions(self):
+        _, pack = self.create_pack()
+        writer = PdfWriter()
+        writer.add_blank_page(width=100, height=100)
+        pdf = io.BytesIO()
+        writer.write(pdf)
+        questions = [{"prompt": "Is it true?", "kind": "true_false", "difficulty": "hard",
+                      "choices": ["True", "False"], "correct_index": 0, "explanation": "Yes."}]
+        response = io.BytesIO(json.dumps(gemini_response(questions, {
+            "total_input_tokens": 10, "total_output_tokens": 5, "total_thought_tokens": 2, "total_tokens": 17,
+        })).encode())
+        with patch("app.exam_generation.urllib.request.urlopen", return_value=response) as urlopen:
+            result = self.request("POST", f"/exams/packs/{pack}/generate", self.moderator,
+                                  data={"password": "test-password", "multiple_choice": "0", "true_false": "1"},
+                                  files=[("files", ("slides.pdf", pdf.getvalue(), "application/pdf"))])
+        self.assertEqual(result.status_code, 200, result.text)
+        payload = json.loads(urlopen.call_args.args[0].data)
+        self.assertEqual(payload["input"][1]["mime_type"], "application/pdf")
+        self.assertEqual(base64.b64decode(payload["input"][1]["data"]), pdf.getvalue())
+        with Session() as db:
+            self.assertEqual(db.scalar(select(ExamQuestion)).prompt, "Is it true?")
+            log = db.scalar(select(ExamGenerationLog))
+            self.assertEqual((log.model, log.input_tokens, log.output_tokens, log.reasoning_tokens, log.total_tokens),
+                             ("gemini-4-hydrogen", 10, 5, 2, 17))
+
+    def test_incomplete_gemini_response_preserves_draft(self):
+        _, pack = self.create_pack()
+        with Session() as db:
+            db.add(ExamQuestion(pack_id=pack, prompt="Existing", kind="true_false", difficulty="hard",
+                                choices_json='["Yes", "No"]', correct_index=0, explanation="Yes"))
+            db.commit()
+        response = gemini_response([], {"total_input_tokens": 3})
+        response["status"] = "incomplete"
+        with patch.object(exams, "generate_questions", return_value=response):
+            result = self.request("POST", f"/exams/packs/{pack}/generate", self.moderator,
+                                  data={"password": "test-password", "multiple_choice": "0", "true_false": "1"},
+                                  files=[("files", ("week.txt", b"material", "text/plain"))])
+        self.assertEqual(result.status_code, 502)
+        with Session() as db:
+            self.assertEqual(db.scalar(select(ExamQuestion)).prompt, "Existing")
+            log = db.scalar(select(ExamGenerationLog))
+            self.assertEqual((log.status, log.input_tokens), ("failed", 3))
+
+    def test_gemini_http_failure_preserves_draft(self):
+        _, pack = self.create_pack()
+        with Session() as db:
+            db.add(ExamQuestion(pack_id=pack, prompt="Existing", kind="true_false", difficulty="hard",
+                                choices_json='["Yes", "No"]', correct_index=0, explanation="Yes"))
+            db.commit()
+        error = urllib.error.HTTPError("https://example.test", 429, "Quota exceeded", {}, None)
+        with patch("app.exam_generation.urllib.request.urlopen", side_effect=error):
+            result = self.request("POST", f"/exams/packs/{pack}/generate", self.moderator,
+                                  data={"password": "test-password", "multiple_choice": "0", "true_false": "1"},
+                                  files=[("files", ("week.txt", b"material", "text/plain"))])
+        self.assertEqual(result.status_code, 502)
+        self.assertIn("429", result.json()["detail"])
+        with Session() as db:
+            self.assertEqual(db.scalar(select(ExamQuestion)).prompt, "Existing")
+            self.assertEqual(db.scalar(select(ExamGenerationLog)).status, "failed")
 
     def test_upload_limit_handles_known_and_streamed_body_sizes(self):
         from app.main import app
@@ -592,10 +659,10 @@ class ExamApiTests(unittest.TestCase):
                 question = db.scalar(select(ExamQuestion))
                 question.prompt = "Reviewed while generating"
                 db.commit()
-            return {"choices": [{"message": {"content": json.dumps({"questions": [{
+            return gemini_response([{
                 "prompt": "Generated", "kind": "true_false", "difficulty": "hard",
                 "choices": ["True", "False"], "correct_index": 0, "explanation": "True.",
-            }]})}}], "usage": {"prompt_tokens": 2, "completion_tokens": 2}}
+            }], {"total_input_tokens": 2, "total_output_tokens": 2})
 
         with patch.object(exams, "generate_questions", side_effect=generate):
             response = self.request("POST", f"/exams/packs/{pack}/generate", self.moderator,

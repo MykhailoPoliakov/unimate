@@ -67,7 +67,7 @@ const en = {
   examMultipleChoice: "Multiple choice count",
   examTrueFalse: "True / false count",
   examPickFiles: "Choose up to 5 files",
-  examFilesHelp: "PDF, PPTX, DOCX or UTF-8 TXT, up to 5 MB each. Material is sent to Grok and is not stored.",
+  examFilesHelp: "PDF, PPTX, DOCX or UTF-8 TXT, up to 5 MB each. Material is sent to Google Gemini and is not stored by UniMate.",
   examReview: "Review questions",
   examPrompt: "Question",
   examExplanation: "Explanation",
