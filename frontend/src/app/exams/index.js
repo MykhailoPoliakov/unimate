@@ -71,7 +71,7 @@ function ExamText({ children, color, bold = false }) {
   return <Markdown markdownit={examMarkdown} rules={{ fence: codeBlock, code_block: codeBlock }} style={{
     body: { color: color ?? theme.text, fontSize: 14, fontWeight: bold ? "700" : "500" },
     paragraph: { marginTop: 0, marginBottom: 4 },
-    code_inline: { ...codeStyle, borderWidth: 0, padding: 2 },
+    code_inline: { ...codeStyle, color: "#C792EA", borderWidth: 0, padding: 2 },
     blockquote: { backgroundColor: theme.backgroundSelected, borderColor: theme.glassBorder },
     table: { borderColor: theme.border }, tr: { borderColor: theme.border },
   }}>{children}</Markdown>
@@ -120,8 +120,9 @@ function StudyChoice({ title, selected, result, reviewed, multiple, disabled, on
     accessibilityState={{ checked: selected }} onPress={onPress} disabled={disabled} tint={color}
     style={reviewed ? { opacity: 1 } : undefined}>
     <View style={{ flexDirection: "row", gap: 10, alignItems: "flex-start" }}>
-      <Ionicons name={result === "correct" ? "checkmark-circle" : result === "incorrect" ? "close-circle"
-        : selected ? "radio-button-on" : "radio-button-off"} size={20} color={color ?? theme.textSecondary} />
+      <Ionicons name={multiple ? (selected ? "checkbox" : "square-outline")
+        : result === "correct" ? "checkmark-circle" : result === "incorrect" ? "close-circle"
+          : selected ? "radio-button-on" : "radio-button-off"} size={20} color={color ?? theme.textSecondary} />
       <View style={{ flex: 1, gap: 4 }}>
         <ExamText bold>{title}</ExamText>
         {(status || (reviewed && selected)) && <ThemedText type="small" style={{ color: color ?? theme.text }}>
